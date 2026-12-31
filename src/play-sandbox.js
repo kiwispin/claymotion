@@ -621,6 +621,7 @@ export class PlaySandbox {
         const lbl = labelOfSticker(name);
         btn.title = lbl;
         btn.setAttribute('aria-label', lbl);
+        if (!isAbc) btn.setAttribute('aria-pressed', 'false');
         btn.innerHTML = stickerSvg(name, null);
         grid.append(btn);
         this._stickerButtons.push(btn);
@@ -720,6 +721,7 @@ export class PlaySandbox {
         this._syncPlayPopovers();
         this._begin();
         this._letStickerGrip();
+        if (open) this._syncStickerTrayState();
         if (open && !this._beings.some((b) => b.d.stuck.length)) {
           this._note('Tap or drag a sticker onto your clay!');
         }
@@ -1991,6 +1993,29 @@ export class PlaySandbox {
     return h?.b ?? this._beings.at(-1) ?? null;
   }
 
+  _stickerTarget() {
+    return (
+      (this._stickerWord?.b && !this._stickerWord.b.gone && this._stickerWord.b) ||
+      (this._stickerChosen && !this._stickerChosen.b.gone && this._stickerChosen.b) ||
+      this._lastActiveCreature()
+    );
+  }
+
+  _syncStickerTrayState() {
+    if (!this._stickerButtons?.length) return;
+    const who = this._stickerTarget();
+    const worn = new Set((who?.d?.stuck ?? []).map((s) => s.sticker));
+    for (const btn of this._stickerButtons) {
+      const name = btn.dataset.name;
+      if (!name || isLetterName(name)) continue;
+      const on = worn.has(name);
+      const lbl = labelOfSticker(name);
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.title = on ? `${lbl} (click to remove)` : lbl;
+    }
+  }
+
   _rainbowStickerColor(b, name) {
     const last = b.d.stuck.filter((s) => isLetterName(s.sticker)).at(-1);
     const before = last && (last.op?.color ?? colorNameOfHex(kit.STICKERS[last.sticker].color));
@@ -2441,11 +2466,13 @@ export class PlaySandbox {
     if (turnBtn) turnBtn.hidden = ['shoes', 'ears', 'eye'].includes(s.sticker);
     grip.hidden = false;
     this._followStickerGrip();
+    this._syncStickerTrayState();
   }
 
   _letStickerGrip() {
     this._stickerChosen = null;
     if (this._el.stickerGrip) this._el.stickerGrip.hidden = true;
+    this._syncStickerTrayState();
   }
 
   _followStickerGrip() {
@@ -2556,6 +2583,7 @@ export class PlaySandbox {
     if (this._el.undo) this._el.undo.disabled = !this._history.length && !this._sheet.length;
     if (this._el.clear) this._el.clear.disabled = !this._beings.length && !this._sheet.length;
     if (this._el.toStudio) this._el.toStudio.disabled = false;
+    this._syncStickerTrayState();
   }
 
   _notifyCount() {
@@ -2621,11 +2649,15 @@ export class PlaySandbox {
     if (!this._mounted || this._disposed || !kit.STICKERS[name]) return;
     this._begin();
     this.finishPending();
-    const who =
-      (this._stickerWord?.b && !this._stickerWord.b.gone && this._stickerWord.b) ||
-      (this._stickerChosen && !this._stickerChosen.b.gone && this._stickerChosen.b) ||
-      this._lastActiveCreature();
+    const who = this._stickerTarget();
     if (who) {
+      if (!isLetterName(name)) {
+        const existing = who.d.stuck.findLast((s) => s.sticker === name);
+        if (existing) {
+          this._removeSticker(who, existing);
+          return;
+        }
+      }
       this._putSticker(who, name);
     } else {
       this._placeStickerAlone(name, [this._roomFor(1), 0.6]);

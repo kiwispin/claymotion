@@ -583,6 +583,7 @@ body[data-mode="play"] #bottom-container {
   background: #e4ecff;
   border-color: #2563eb;
   color: #1d4ed8;
+  box-shadow: inset 0 0 0 1px #2563eb;
 }
 
 /* Floating sticker drag ghost */
