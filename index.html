@@ -1,0 +1,1044 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#211F24">
+  <meta name="description" content="Offline-first classroom 3D stop-motion clay animation studio">
+  <title>ClayMotion — 3D Clay Animation Studio</title>
+  <link rel="icon" type="image/svg+xml" href="./icons/claymotion.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <style>
+    html { background: #17161A; }
+    html[data-theme="light"] { background: #ECEEE8; }
+  </style>
+  <link rel="stylesheet" href="/src/styles/base.css">
+  <link rel="stylesheet" href="/src/styles/look.css">
+  <script>
+    try {
+      if (localStorage.getItem('claymotion_theme') === 'light') {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+      const modeParam = new URLSearchParams(location.search).get('mode');
+      const savedMode = localStorage.getItem('claymotion_mode');
+      const bootMode = (modeParam === 'play' || modeParam === 'studio')
+        ? modeParam
+        : (savedMode === 'play' || savedMode === 'studio' ? savedMode : null);
+      if (bootMode) {
+        document.documentElement.setAttribute('data-mode', bootMode);
+      }
+    } catch {}
+  </script>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="topbar-left">
+        <div class="brand" aria-label="ClayMotion">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">ClayMotion</span>
+        </div>
+
+        <div id="mode-switcher" class="mode-switcher" role="tablist" aria-label="Workspace mode">
+          <button id="mode-play" type="button" class="mode-btn" role="tab" aria-selected="false">Play</button>
+          <button id="mode-studio" type="button" class="mode-btn active" role="tab" aria-selected="true">Studio</button>
+        </div>
+
+        <div class="menu-anchor studio-only">
+          <button id="file-menu-btn" type="button" class="tb-btn tb-text-btn" aria-haspopup="menu" aria-expanded="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+            </svg>
+            <span>File</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+          <div id="file-menu" class="popover-menu" role="menu" hidden>
+            <button id="menu-new" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <line x1="12" y1="11" x2="12" y2="17"/>
+                <line x1="9" y1="14" x2="15" y2="14"/>
+              </svg>
+              <span>New project</span>
+            </button>
+            <button id="menu-open" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>Open .clm / .json…</span>
+            </button>
+            <button id="menu-save" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <polyline points="17 21 17 13 7 13 7 21"/>
+                <polyline points="7 3 7 8 15 8"/>
+              </svg>
+              <span>Save .clm</span>
+              <kbd>Ctrl+S</kbd>
+            </button>
+            <div class="menu-sep" role="separator"></div>
+            <button id="menu-library" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+              </svg>
+              <span>Starter clay library…</span>
+            </button>
+            <button id="menu-reverse" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"/>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+              </svg>
+              <span>Reverse film</span>
+            </button>
+            <div class="menu-sep" role="separator"></div>
+            <button id="menu-whats-new" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.9 5.8H20l-4.9 3.6 1.9 5.8L12 14.6 7 18.2l1.9-5.8L4 8.8h6.1z"/>
+              </svg>
+              <span>What's new…</span>
+            </button>
+          </div>
+          <input id="project-file-input" type="file" accept=".clm,.json" hidden>
+        </div>
+
+        <input id="project-name" class="studio-only" type="text" value="Untitled Clay Film" maxlength="80" aria-label="Project name" spellcheck="false">
+
+        <div id="save-indicator" class="save-indicator studio-only" role="status" aria-live="polite">
+          <span id="save-dot" class="save-dot" aria-hidden="true"></span>
+          <span id="save-text">Saved</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-undo" type="button" class="tb-btn tb-icon-btn studio-only" title="Undo (Ctrl+Z)" aria-label="Undo">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 14L4 9l5-5"/>
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
+          </svg>
+        </button>
+        <button id="btn-redo" type="button" class="tb-btn tb-icon-btn studio-only" title="Redo (Ctrl+Y)" aria-label="Redo">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 14l5-5-5-5"/>
+            <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>
+          </svg>
+        </button>
+
+        <span class="tb-sep studio-only" aria-hidden="true"></span>
+
+        <button id="btn-sound" type="button" class="tb-btn tb-icon-btn on" title="Toggle clay sounds" aria-label="Toggle sound" aria-pressed="true">
+          <svg class="sound-on-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg class="sound-off-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+        </button>
+
+        <button id="btn-theme" type="button" class="tb-btn tb-icon-btn" title="Switch Night / Paper theme" aria-label="Switch theme">
+          <svg class="theme-icon-night" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg class="theme-icon-paper" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/>
+            <line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+
+        <button id="btn-help" type="button" class="tb-btn tb-icon-btn" title="Help &amp; shortcuts (?)" aria-label="Help">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </button>
+
+        <div class="menu-anchor studio-only">
+          <button id="export-menu-btn" type="button" class="btn-primary" aria-haspopup="menu" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Export</span>
+          </button>
+          <div id="export-menu" class="popover-menu menu-right" role="menu" hidden>
+            <button id="export-mp4" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                <polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/>
+              </svg>
+              <span>Video (MP4)</span>
+            </button>
+            <button id="export-webm" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                <path d="M7 4v16M17 4v16M2 12h20"/>
+              </svg>
+              <span>Video (WebM)</span>
+            </button>
+            <button id="export-gif" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <circle cx="9" cy="9" r="2"/>
+                <path d="M21 15l-5-5L5 21"/>
+              </svg>
+              <span>Animated GIF</span>
+            </button>
+            <div class="menu-sep" role="separator"></div>
+            <button id="export-png" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <path d="M8.5 13.5l2.5 3 3.5-4.5 4.5 6H5z"/>
+              </svg>
+              <span>Current frame (PNG)</span>
+            </button>
+            <button id="export-zip" type="button" class="menu-item" role="menuitem">
+              <svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                <line x1="12" y1="22.08" x2="12" y2="12"/>
+              </svg>
+              <span>PNG sequence (ZIP)</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="play-shell" aria-label="Clay Play sandbox" hidden>
+      <div id="play-table">
+        <canvas id="play-set" aria-label="Clay Play table. Draw a closed shape and it becomes a live clay creature."></canvas>
+        <canvas id="play-ink" aria-hidden="true"></canvas>
+
+        <div id="play-prompt" class="play-prompt">
+          <h1>Draw something in clay</h1>
+          <p>Draw a shape, poke to squish, or pull out limbs.</p>
+        </div>
+
+        <p id="play-hint" class="play-hint" role="status" aria-live="polite" hidden></p>
+
+        <div id="play-sticker-grip" class="play-grip" role="toolbar" aria-label="Selected sticker" hidden></div>
+
+        <div class="play-tools" aria-label="Play tools">
+          <div class="play-tool-anchor">
+            <button id="play-stickers-btn" type="button" class="play-tool-btn" aria-expanded="false" aria-controls="play-sticker-tray">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+              </svg>
+              <span>Stickers</span>
+            </button>
+            <div id="play-sticker-tray" class="play-tray" role="group" aria-label="Clay stickers" hidden></div>
+          </div>
+
+          <div class="play-tool-anchor">
+            <button id="play-lines-btn" type="button" class="play-tool-btn" aria-expanded="false" aria-controls="play-thick-pop" title="Line thickness ([ and ])">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+                <line x1="4" y1="6" x2="20" y2="6" stroke-width="1.5"/>
+                <line x1="4" y1="12" x2="20" y2="12" stroke-width="3"/>
+                <line x1="4" y1="18" x2="20" y2="18" stroke-width="4.5"/>
+              </svg>
+              <span>Lines</span>
+            </button>
+            <label id="play-thick-pop" class="play-thick-pop" title="Keys [ and ]" hidden>
+              <span>Thin</span>
+              <input type="range" id="play-thick" min="1" max="40" value="10" aria-label="Line thickness">
+              <span>Fat</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="play-bench">
+          <div id="play-lumps" class="play-lumps" role="radiogroup" aria-label="Clay colour"></div>
+          <div id="play-actions" class="play-actions">
+            <button id="play-undo" type="button" class="play-btn" title="Undo (Ctrl+Z)" disabled>Undo</button>
+            <button id="play-clear" type="button" class="play-btn">Clear</button>
+            <button id="play-draw-one" type="button" class="play-btn">Draw one for me</button>
+            <button id="play-save-pic" type="button" class="play-btn">Save picture</button>
+            <button id="play-to-studio" type="button" class="play-btn play-btn-primary">Animate in Studio →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <main id="workspace">
+      <nav id="left-toolbar" aria-label="Clay tools">
+        <button id="tool-pose" type="button" class="tool-btn active" title="Pose &amp; move puppet (V)" aria-label="Pose tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/>
+          </svg>
+          <span>Pose</span>
+        </button>
+
+        <button id="tool-draw" type="button" class="tool-btn" title="Draw clay puppet (B)" aria-label="Draw tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 19l7-7 3 3-7 7-3-3z"/>
+            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>
+            <path d="M2 2l7.586 7.586"/>
+          </svg>
+          <span>Draw</span>
+        </button>
+
+        <button id="tool-pull" type="button" class="tool-btn" title="Pull arm or leg (L)" aria-label="Pull limb tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="17" r="3.5"/>
+            <path d="M9.8 14.2L19 5"/>
+            <polyline points="14 5 19 5 19 10"/>
+          </svg>
+          <span>Pull</span>
+        </button>
+
+        <button id="tool-dent" type="button" class="tool-btn" title="Press &amp; dent clay (D)" aria-label="Dent tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 16c2.5-6 5-6 7 0 2 5 4 5 6 0 1.2-3 2.8-4 5-3"/>
+            <path d="M12 3v8"/>
+            <polyline points="9 8 12 11 15 8"/>
+          </svg>
+          <span>Dent</span>
+        </button>
+
+        <button id="tool-stickers" type="button" class="tool-btn" title="Stickers &amp; letters (S)" aria-label="Stickers tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+          </svg>
+          <span>Stickers</span>
+        </button>
+
+        <button id="tool-text" type="button" class="tool-btn" title="Speech bubbles &amp; text (T)" aria-label="Text tool">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+          <span>Text</span>
+        </button>
+
+        <span class="tool-separator" aria-hidden="true"></span>
+
+        <button id="tool-library" type="button" class="tool-btn" title="Starter clay puppet library" aria-label="Starter library">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <span>Library</span>
+        </button>
+
+        <button id="tool-behind" type="button" class="tool-btn" aria-pressed="false" title="Paint scenery behind puppets (H)" aria-label="Paint behind puppets">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="14" height="14" rx="2"/>
+            <path d="M17 9l4 2v8a2 2 0 0 1-2 2H9"/>
+            <path d="M6 15l3-3 2.5 2.5 2-2 2.5 2.5"/>
+          </svg>
+          <span>Behind</span>
+        </button>
+      </nav>
+
+      <section id="canvas-shell" aria-label="Animation stage">
+        <div id="canvas-area">
+          <div id="stage-viewport">
+            <canvas id="stage-webgl" width="960" height="540"></canvas>
+            <canvas id="stage-onion" width="960" height="540"></canvas>
+            <canvas id="stage-overlay" width="960" height="540"></canvas>
+          </div>
+
+          <div id="draw-action-bar" hidden>
+            <button id="btn-finish-clay" type="button" class="btn-primary btn-sm">Raise clay</button>
+            <button id="btn-undo-ink" type="button" class="btn-soft btn-sm">Undo stroke</button>
+            <button id="btn-clear-ink" type="button" class="btn-soft btn-sm">Clear</button>
+          </div>
+
+          <div class="stage-controls" aria-label="Stage view">
+            <div class="zoom-bar">
+              <button id="zoom-out" type="button" class="zoom-btn" title="Zoom out" aria-label="Zoom out">−</button>
+              <span id="zoom-label" class="zoom-label">100%</span>
+              <button id="zoom-in" type="button" class="zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
+              <button id="zoom-fit" type="button" class="zoom-btn zoom-text-btn" title="Fit stage to window">Fit</button>
+              <span class="zoom-divider" aria-hidden="true"></span>
+              <button id="panels-toggle" type="button" class="zoom-btn zoom-text-btn" title="Hide side panel and strip (Tab)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/>
+                  <line x1="15" y1="3" x2="15" y2="21"/>
+                </svg>
+                <span>Panels</span>
+              </button>
+            </div>
+          </div>
+
+          <button id="panels-show" type="button" title="Show panels (Tab)">
+            <span>Show panels</span>
+            <kbd>Tab</kbd>
+          </button>
+
+          <div id="toast" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <aside id="right-panel" aria-label="Inspector">
+        <div class="panel-tabs" role="tablist">
+          <button id="tab-puppet" type="button" class="panel-tab active" role="tab" aria-selected="true" aria-controls="panel-puppet">Puppet</button>
+          <button id="tab-stage" type="button" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-stage">Stage</button>
+        </div>
+
+        <div id="panel-puppet" class="panel-body" role="tabpanel" aria-labelledby="tab-puppet">
+          <section id="sec-draw-opts" class="panel-section" hidden>
+            <h2 class="panel-label">Clay drawing</h2>
+            <div class="field-group">
+              <div class="field-row">
+                <span class="field-sublabel">Clay colour</span>
+                <span id="clay-color-dot" class="color-dot" aria-hidden="true"></span>
+              </div>
+              <div id="clay-color-grid" class="color-grid"></div>
+              <label class="color-picker-btn" for="clay-custom-color">
+                <span class="picker-ring" aria-hidden="true"></span>
+                <span>More colours…</span>
+                <input id="clay-custom-color" type="color" value="#db3f28">
+              </label>
+            </div>
+            <div class="prop-row">
+              <label for="stroke-width">Thickness</label>
+              <input id="stroke-width" type="range" min="0.4" max="2.2" step="0.1" value="1">
+              <span id="stroke-width-val" class="prop-value">1.0</span>
+            </div>
+            <label class="check-row">
+              <input id="chk-auto-eyes" type="checkbox" checked>
+              <span>Add eyes automatically</span>
+            </label>
+            <label class="check-row">
+              <input id="chk-draw-on-selected" type="checkbox">
+              <span>Add clay to selected puppet</span>
+            </label>
+          </section>
+
+          <section id="sec-behind-opts" class="panel-section" hidden>
+            <h2 class="panel-label">Behind scenery</h2>
+            <p class="panel-hint">Paint a backdrop behind your clay puppets on this frame.</p>
+            <div class="seg-row">
+              <button id="behind-tool-brush" type="button" class="seg-btn active">Brush</button>
+              <button id="behind-tool-eraser" type="button" class="seg-btn">Eraser</button>
+            </div>
+            <div class="field-group">
+              <span class="field-sublabel">Paint colour</span>
+              <div id="behind-color-grid" class="color-grid"></div>
+              <label class="color-picker-btn" for="behind-custom-color">
+                <span class="picker-ring" aria-hidden="true"></span>
+                <span>More colours…</span>
+                <input id="behind-custom-color" type="color" value="#3b84cc">
+              </label>
+            </div>
+            <div class="prop-row">
+              <label for="behind-brush-size">Brush size</label>
+              <input id="behind-brush-size" type="range" min="2" max="72" step="1" value="16">
+              <span id="behind-brush-size-val" class="prop-value">16</span>
+            </div>
+            <button id="btn-clear-behind" type="button" class="panel-btn danger">Clear frame painting</button>
+          </section>
+
+          <section id="sec-stickers" class="panel-section" hidden>
+            <h2 class="panel-label">Stickers &amp; letters</h2>
+            <p class="panel-hint">Click a puppet to place, or click a sticker to auto-fit.</p>
+            <div id="sticker-grid" class="sticker-grid"></div>
+            <div class="inline-form">
+              <input id="sticker-letter-input" type="text" maxlength="1" placeholder="A" aria-label="Letter or digit sticker">
+              <button id="btn-add-letter" type="button" class="btn-soft btn-sm">Add letter</button>
+            </div>
+            <div class="field-group">
+              <span class="field-sublabel">Sticker colour</span>
+              <div id="sticker-color-grid" class="color-grid"></div>
+            </div>
+            <div class="prop-row">
+              <label for="sticker-size">Size</label>
+              <input id="sticker-size" type="range" min="0.15" max="1.4" step="0.05" value="0.4">
+              <span id="sticker-size-val" class="prop-value">0.40</span>
+            </div>
+            <div class="prop-row">
+              <label for="sticker-turn">Turn</label>
+              <input id="sticker-turn" type="range" min="-180" max="180" step="5" value="0">
+              <span id="sticker-turn-val" class="prop-value">0°</span>
+            </div>
+            <button id="btn-unstick-last" type="button" class="panel-btn">Remove last sticker</button>
+          </section>
+
+          <section id="sec-text" class="panel-section" hidden>
+            <h2 class="panel-label">Speech &amp; captions</h2>
+            <p class="panel-hint">Add a dialogue bubble on this frame, then drag it on the stage.</p>
+            <button id="btn-add-caption" type="button" class="btn-primary btn-sm">+ Add speech bubble</button>
+
+            <div id="caption-editor" class="caption-editor" hidden>
+              <div class="field-group">
+                <label class="field-sublabel" for="caption-text">Dialogue</label>
+                <textarea id="caption-text" rows="2" maxlength="120" placeholder="Type dialogue…"></textarea>
+              </div>
+              <div class="field-group">
+                <span class="field-sublabel">Style</span>
+                <div id="caption-style-buttons" class="seg-row">
+                  <button type="button" class="seg-btn active" data-caption-style="speech">Speech</button>
+                  <button type="button" class="seg-btn" data-caption-style="shout">Shout</button>
+                  <button type="button" class="seg-btn" data-caption-style="caption">Caption</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <span class="field-sublabel">Tail</span>
+                <div id="caption-tail-buttons" class="seg-row">
+                  <button type="button" class="seg-btn active" data-caption-tail="left">Left</button>
+                  <button type="button" class="seg-btn" data-caption-tail="right">Right</button>
+                  <button type="button" class="seg-btn" data-caption-tail="none">None</button>
+                </div>
+              </div>
+              <div class="prop-row">
+                <label for="caption-size">Size</label>
+                <input id="caption-size" type="range" min="14" max="40" step="1" value="20">
+                <span id="caption-size-val" class="prop-value">20px</span>
+              </div>
+              <div class="field-group">
+                <span class="field-sublabel">Bubble colour</span>
+                <div id="caption-color-grid" class="color-grid"></div>
+              </div>
+              <button id="btn-del-caption" type="button" class="panel-btn danger">Delete bubble</button>
+            </div>
+          </section>
+
+          <section id="sec-pose" class="panel-section">
+            <h2 class="panel-label">Puppet pose</h2>
+            <div id="actor-select-list" class="actor-list" aria-label="Cast puppets"></div>
+
+            <input id="actor-name-input" type="text" maxlength="48" aria-label="Puppet name" placeholder="Puppet name">
+
+            <div class="pose-action-row">
+              <label class="check-pill" title="Show or hide puppet on this frame">
+                <input id="chk-actor-visible" type="checkbox" checked>
+                <span>Show</span>
+              </label>
+              <button id="btn-flip-actor" type="button" class="action-pill" aria-pressed="false" title="Mirror puppet left/right">Flip</button>
+              <div class="recolor-control">
+                <input id="recolor-input" type="color" value="#db3f28" aria-label="New clay colour" title="Pick a new clay colour">
+                <button id="btn-recolor-all" type="button" class="action-pill" title="Recolour this puppet">Recolour</button>
+              </div>
+            </div>
+
+            <div class="prop-list">
+              <div class="prop-row">
+                <label for="pose-scale">Size</label>
+                <input id="pose-scale" type="range" min="0.3" max="2.5" step="0.05" value="1">
+                <span id="pose-scale-val" class="prop-value">1.00</span>
+              </div>
+              <div class="prop-row">
+                <label for="pose-z">Depth</label>
+                <input id="pose-z" type="range" min="-3" max="3" step="0.05" value="0">
+                <span id="pose-z-val" class="prop-value">0.00</span>
+              </div>
+              <div class="prop-row">
+                <label for="pose-turn">Turn</label>
+                <input id="pose-turn" type="range" min="-3.14" max="3.14" step="0.02" value="0">
+                <span id="pose-turn-val" class="prop-value">0°</span>
+              </div>
+            </div>
+
+            <div class="select-row">
+              <label for="pose-parent">Attach to</label>
+              <select id="pose-parent" class="panel-select">
+                <option value="">None</option>
+              </select>
+            </div>
+
+            <button id="btn-reset-pose" type="button" class="panel-btn">Reset pose</button>
+
+            <div class="panel-subsep"></div>
+            <h3 class="panel-label">Face &amp; eyes</h3>
+            <div class="gaze-row">
+              <div id="gaze-pad" class="gaze-pad" role="application" aria-label="Drag to aim eyes">
+                <span id="gaze-dot" class="gaze-dot" aria-hidden="true"></span>
+              </div>
+              <div class="gaze-side">
+                <span class="field-sublabel">Eye gaze</span>
+                <p class="panel-hint">Drag inside the box to aim where your puppet looks.</p>
+              </div>
+            </div>
+            <div class="prop-row">
+              <label for="pose-shut">Blink</label>
+              <input id="pose-shut" type="range" min="0" max="1" step="0.05" value="0">
+              <span id="pose-shut-val" class="prop-value">0%</span>
+            </div>
+            <div id="mouth-buttons" class="mouth-grid" aria-label="Mouth expression"></div>
+
+            <div class="panel-subsep"></div>
+            <div class="panel-label-row">
+              <h3 class="panel-label">Quick acts</h3>
+              <label class="check-inline" title="Mirror act direction">
+                <input id="chk-act-mirror" type="checkbox">
+                <span>Mirror</span>
+              </label>
+            </div>
+            <div id="acts-grid" class="acts-grid"></div>
+
+            <details id="fine-pose-details" class="fine-pose-details">
+              <summary>Fine pose</summary>
+              <div class="fine-pose-body">
+                <div class="prop-list">
+                  <div class="prop-row">
+                    <label for="pose-squash">Squash</label>
+                    <input id="pose-squash" type="range" min="0.5" max="1.6" step="0.02" value="1">
+                    <span id="pose-squash-val" class="prop-value">1.00</span>
+                  </div>
+                  <div class="prop-row">
+                    <label for="pose-bend">Bend</label>
+                    <input id="pose-bend" type="range" min="-0.75" max="0.75" step="0.02" value="0">
+                    <span id="pose-bend-val" class="prop-value">0.00</span>
+                  </div>
+                  <div class="prop-row">
+                    <label for="pose-lean">Lean</label>
+                    <input id="pose-lean" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+                    <span id="pose-lean-val" class="prop-value">0.00</span>
+                  </div>
+                  <div class="prop-row">
+                    <label for="pose-twist">Twist</label>
+                    <input id="pose-twist" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+                    <span id="pose-twist-val" class="prop-value">0.00</span>
+                  </div>
+                  <div class="prop-row">
+                    <label for="pose-sway">Sway</label>
+                    <input id="pose-sway" type="range" min="-1.4" max="1.4" step="0.02" value="0">
+                    <span id="pose-sway-val" class="prop-value">0.00</span>
+                  </div>
+                </div>
+                <div id="pose-legs-wrap" class="prop-list">
+                  <div class="prop-row">
+                    <label for="pose-step">Step</label>
+                    <input id="pose-step" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+                    <span id="pose-step-val" class="prop-value">0.00</span>
+                  </div>
+                  <div class="prop-row">
+                    <label for="pose-lift">Lift</label>
+                    <input id="pose-lift" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+                    <span id="pose-lift-val" class="prop-value">0.00</span>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div class="panel-subsep"></div>
+            <div class="action-grid">
+              <button id="btn-undo-sculpt" type="button" class="panel-btn">Undo sculpt</button>
+              <button id="btn-dup-actor" type="button" class="panel-btn">Duplicate</button>
+            </div>
+            <button id="btn-del-actor" type="button" class="panel-btn danger">Delete puppet</button>
+          </section>
+
+          <section id="sec-pose-empty" class="panel-section" hidden>
+            <h2 class="panel-label">No puppet selected</h2>
+            <p class="panel-hint">Click a puppet on the stage, draw a new clay creature with <strong>Draw</strong>, or open the <strong>Library</strong> to pick a starter puppet.</p>
+          </section>
+        </div>
+
+        <div id="panel-stage" class="panel-body" role="tabpanel" aria-labelledby="tab-stage" hidden>
+          <section class="panel-section">
+            <h2 class="panel-label">3D set &amp; lighting <span class="label-note">(this frame)</span></h2>
+            <div id="set-cards" class="set-cards">
+              <button type="button" class="set-card active" data-set="paper">
+                <span class="set-swatch set-swatch-paper" aria-hidden="true"></span>
+                <span>Paper</span>
+              </button>
+              <button type="button" class="set-card" data-set="pond">
+                <span class="set-swatch set-swatch-pond" aria-hidden="true"></span>
+                <span>Lily pond</span>
+              </button>
+              <button type="button" class="set-card" data-set="island">
+                <span class="set-swatch set-swatch-island" aria-hidden="true"></span>
+                <span>Island</span>
+              </button>
+              <button type="button" class="set-card" data-set="words">
+                <span class="set-swatch set-swatch-words" aria-hidden="true"></span>
+                <span>Words</span>
+              </button>
+            </div>
+            <div id="words-row" class="inline-form" hidden>
+              <input id="words-input" type="text" maxlength="20" value="HELLO" placeholder="HELLO" aria-label="3D clay words">
+              <button id="btn-apply-words" type="button" class="btn-soft btn-sm">Apply</button>
+            </div>
+            <div id="light-buttons" class="chip-grid">
+              <button type="button" class="chip-btn active" data-light="studio">Studio</button>
+              <button type="button" class="chip-btn" data-light="morning">Morning</button>
+              <button type="button" class="chip-btn" data-light="sunny">Sunny</button>
+              <button type="button" class="chip-btn" data-light="night">Night</button>
+              <button type="button" class="chip-btn" data-light="dramatic">Dramatic</button>
+            </div>
+            <button id="btn-set-all-frames" type="button" class="panel-btn">Apply set &amp; light to all frames</button>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="panel-label">Camera <span class="label-note">(this frame)</span></h2>
+            <div class="prop-list">
+              <div class="prop-row">
+                <label for="cam-zoom">Zoom</label>
+                <input id="cam-zoom" type="range" min="0.6" max="2.4" step="0.05" value="1">
+                <span id="cam-zoom-val" class="prop-value">1.00×</span>
+              </div>
+              <div class="prop-row">
+                <label for="cam-pan-x">Pan X</label>
+                <input id="cam-pan-x" type="range" min="-2" max="2" step="0.05" value="0">
+                <span id="cam-pan-x-val" class="prop-value">0.00</span>
+              </div>
+              <div class="prop-row">
+                <label for="cam-pan-y">Pan Y</label>
+                <input id="cam-pan-y" type="range" min="-1" max="1.5" step="0.05" value="0">
+                <span id="cam-pan-y-val" class="prop-value">0.00</span>
+              </div>
+            </div>
+            <button id="btn-cam-reset" type="button" class="panel-btn">Reset camera</button>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="panel-label">Backdrop</h2>
+            <div id="backdrop-color-grid" class="color-grid"></div>
+            <label class="color-picker-btn" for="backdrop-custom-color">
+              <span class="picker-ring" aria-hidden="true"></span>
+              <span>More colours…</span>
+              <input id="backdrop-custom-color" type="color" value="#f3ecdf">
+            </label>
+            <div class="action-grid">
+              <button id="btn-upload-bg" type="button" class="panel-btn">Upload image</button>
+              <button id="btn-clear-bg" type="button" class="panel-btn">Clear</button>
+            </div>
+            <input id="bg-image-input" type="file" accept="image/*" hidden>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="panel-label">Frame size</h2>
+            <div id="aspect-buttons" class="seg-row">
+              <button type="button" class="seg-btn active" data-aspect="16:9">16:9</button>
+              <button type="button" class="seg-btn" data-aspect="4:3">4:3</button>
+              <button type="button" class="seg-btn" data-aspect="1:1">1:1</button>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <h2 class="panel-label">Frame timing &amp; motion</h2>
+            <div class="field-row">
+              <span class="field-sublabel">Hold beats</span>
+              <div class="stepper">
+                <button id="frame-hold-dec" type="button" class="step-btn" aria-label="Decrease frame hold">−</button>
+                <span id="frame-hold-val" class="step-val">1</span>
+                <button id="frame-hold-inc" type="button" class="step-btn" aria-label="Increase frame hold">+</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <span class="field-sublabel">Motion path</span>
+              <div class="seg-row">
+                <button id="curve-straight" type="button" class="seg-btn active">Straight</button>
+                <button id="curve-curved" type="button" class="seg-btn">Curved</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <span class="field-sublabel">Easing</span>
+              <div id="ease-buttons" class="chip-grid ease-grid">
+                <button type="button" class="chip-btn active" data-ease="even">Even</button>
+                <button type="button" class="chip-btn" data-ease="in">Ease in</button>
+                <button type="button" class="chip-btn" data-ease="out">Ease out</button>
+                <button type="button" class="chip-btn" data-ease="inout">Smooth</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-sublabel" for="frame-sound-select">Frame sound</label>
+              <div class="sound-row">
+                <select id="frame-sound-select" class="panel-select">
+                  <option value="">None</option>
+                  <option value="plop">Plop</option>
+                  <option value="thup">Thup</option>
+                  <option value="squeak">Squeak</option>
+                  <option value="boing">Boing</option>
+                  <option value="pop">Pop</option>
+                </select>
+                <button id="btn-test-sound" type="button" class="sound-play-btn" title="Preview frame sound" aria-label="Preview sound">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+
+    <footer id="bottom-container" aria-label="Timeline">
+      <div class="transport-bar">
+        <div class="transport-left">
+          <span id="frame-counter" class="frame-counter">1 / 1</span>
+          <div class="pb-group">
+            <button id="pb-first" type="button" class="pb-btn" title="First frame" aria-label="First frame">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="4" y="5" width="2.6" height="14" rx="1"/>
+                <polygon points="19 5 9 12 19 19 19 5"/>
+              </svg>
+            </button>
+            <button id="pb-prev" type="button" class="pb-btn" title="Previous frame (Left Arrow)" aria-label="Previous frame">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="17 5 7 12 17 19 17 5"/>
+              </svg>
+            </button>
+            <button id="pb-play" type="button" class="pb-btn pb-play" title="Play / Pause (P)" aria-label="Play or pause">
+              <svg class="play-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4"/>
+              </svg>
+              <svg class="pause-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4.5" height="16" rx="1"/>
+                <rect x="13.5" y="4" width="4.5" height="16" rx="1"/>
+              </svg>
+            </button>
+            <button id="pb-next" type="button" class="pb-btn" title="Next frame (Right Arrow)" aria-label="Next frame">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="7 5 17 12 7 19 7 5"/>
+              </svg>
+            </button>
+            <button id="pb-last" type="button" class="pb-btn" title="Last frame" aria-label="Last frame">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="5 5 15 12 5 19 5 5"/>
+                <rect x="17.4" y="5" width="2.6" height="14" rx="1"/>
+              </svg>
+            </button>
+          </div>
+
+          <label class="fps-wrap" for="fps-slider" title="Playback speed in frames per second">
+            <span class="fps-label">FPS</span>
+            <input id="fps-slider" type="range" min="1" max="24" step="1" value="12">
+            <span id="fps-val" class="fps-val">12</span>
+          </label>
+        </div>
+
+        <div class="transport-center">
+          <button id="btn-loop" type="button" class="pb-tag on" title="Loop playback" aria-pressed="true">Loop</button>
+          <button id="btn-tween" type="button" class="pb-tag" title="Smooth in-betweens between keyframes" aria-pressed="false">Tween</button>
+          <button id="btn-boil" type="button" class="pb-tag on" title="Subtle handmade clay surface boil" aria-pressed="true">Boil</button>
+
+          <div class="onion-anchor">
+            <button id="btn-onion" type="button" class="pb-tag onion-btn" title="Show ghost frames before and after" aria-pressed="false">Onion</button>
+            <button id="btn-onion-more" type="button" class="pb-btn onion-more" title="Onion skin settings" aria-label="Onion skin settings" aria-expanded="false">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="18 15 12 9 6 15"/>
+              </svg>
+            </button>
+            <div id="onion-menu" class="onion-menu" hidden>
+              <div class="onion-title">Onion skin</div>
+              <div class="onion-row">
+                <span class="onion-swatch before" aria-hidden="true"></span>
+                <span>Before</span>
+                <div class="stepper">
+                  <button id="onion-before-dec" type="button" class="step-btn" aria-label="Fewer before ghosts">−</button>
+                  <span id="onion-before-val" class="step-val">1</span>
+                  <button id="onion-before-inc" type="button" class="step-btn" aria-label="More before ghosts">+</button>
+                </div>
+              </div>
+              <div class="onion-row">
+                <span class="onion-swatch after" aria-hidden="true"></span>
+                <span>After</span>
+                <div class="stepper">
+                  <button id="onion-after-dec" type="button" class="step-btn" aria-label="Fewer after ghosts">−</button>
+                  <span id="onion-after-val" class="step-val">0</span>
+                  <button id="onion-after-inc" type="button" class="step-btn" aria-label="More after ghosts">+</button>
+                </div>
+              </div>
+              <div class="prop-row">
+                <label for="onion-opacity">Opacity</label>
+                <input id="onion-opacity" type="range" min="0.1" max="0.85" step="0.05" value="0.35">
+                <span id="onion-opacity-val" class="prop-value">35%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="transport-right">
+          <button id="btn-dup-frame" type="button" class="pb-btn pb-label-btn" title="Duplicate current frame">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            <span>Duplicate</span>
+          </button>
+          <button id="btn-add-frame" type="button" class="pb-btn pb-add-btn" title="Add frame (Space)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>Add frame</span>
+          </button>
+          <button id="btn-move-left" type="button" class="pb-btn" title="Move frame left" aria-label="Move frame left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"/>
+            </svg>
+          </button>
+          <button id="btn-move-right" type="button" class="pb-btn" title="Move frame right" aria-label="Move frame right">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"/>
+            </svg>
+          </button>
+          <button id="btn-del-frame" type="button" class="pb-btn pb-danger-btn" title="Delete frame" aria-label="Delete frame">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6M14 11v6"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="frame-strip" class="frame-strip" aria-label="Frames"></div>
+    </footer>
+  </div>
+
+  <!-- Starter Clay Library Modal -->
+  <div id="library-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="library-title" hidden>
+    <div class="modal-box modal-wide">
+      <div class="modal-header">
+        <h2 id="library-title" class="modal-title">Starter clay library</h2>
+        <button id="library-close" type="button" class="modal-close" aria-label="Close library">×</button>
+      </div>
+      <div class="modal-subbar">
+        <span class="field-sublabel">Pick clay colour</span>
+        <div id="library-color-grid" class="color-grid color-grid-inline"></div>
+      </div>
+      <div class="seg-row lib-tabs" role="tablist" aria-label="Library category">
+        <button id="lib-tab-creatures" type="button" class="seg-btn active" role="tab" aria-selected="true">Creatures</button>
+        <button id="lib-tab-props" type="button" class="seg-btn" role="tab" aria-selected="false">Props</button>
+      </div>
+      <div id="library-grid" class="library-grid"></div>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div id="confirm-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+    <div class="modal-box modal-narrow">
+      <h2 id="confirm-title" class="modal-title">Unsaved changes</h2>
+      <p id="confirm-body" class="modal-body">Save your project before continuing?</p>
+      <div class="modal-actions">
+        <button id="confirm-save-first" type="button" class="modal-btn alt">Save first</button>
+        <button id="confirm-cancel" type="button" class="modal-btn">Cancel</button>
+        <button id="confirm-ok" type="button" class="modal-btn confirm">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Progress Modal -->
+  <div id="export-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="export-title" hidden>
+    <div class="modal-box modal-narrow">
+      <h2 id="export-title" class="modal-title">Exporting…</h2>
+      <p id="export-status" class="modal-body">Preparing frames…</p>
+      <div class="progress-track" aria-hidden="true">
+        <div id="export-bar" class="progress-bar"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="export-close" type="button" class="modal-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Play -> Studio Transfer Modal -->
+  <div id="play-transfer-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="transfer-title" hidden>
+    <div class="modal-box modal-narrow">
+      <h2 id="transfer-title" class="modal-title">Send clay to Studio?</h2>
+      <p id="transfer-body" class="modal-body">You already have work in Studio. Add these clay puppets to your current film or start a fresh Studio film?</p>
+      <div class="modal-actions modal-actions-stack">
+        <button id="transfer-add" type="button" class="modal-btn alt">Add to current film</button>
+        <button id="transfer-replace" type="button" class="modal-btn confirm">Start new Studio film</button>
+        <button id="transfer-cancel" type="button" class="modal-btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help & Shortcuts Modal -->
+  <div id="help-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2 id="help-title" class="modal-title">ClayMotion shortcuts &amp; tips</h2>
+        <button id="help-close" type="button" class="modal-btn confirm">Got it</button>
+      </div>
+      <div class="help-section">
+        <h3>Play Mode</h3>
+        <div class="help-grid">
+          <div class="help-col">
+            <div class="shortcut-row"><span>Switch workspace</span><kbd>Play | Studio</kbd></div>
+            <div class="shortcut-row"><span>Make clay come alive</span><span>Draw closed shape</span></div>
+            <div class="shortcut-row"><span>Poke or sculpt</span><span>Press clay / drag limb</span></div>
+          </div>
+          <div class="help-col">
+            <div class="shortcut-row"><span>Pick clay colour</span><kbd>1 – 8</kbd></div>
+            <div class="shortcut-row"><span>Line thickness</span><kbd>[ / ]</kbd></div>
+            <div class="shortcut-row"><span>Film your creatures</span><kbd>Animate in Studio →</kbd></div>
+          </div>
+        </div>
+      </div>
+      <div class="help-grid">
+        <div class="help-col">
+          <h3>Studio tools</h3>
+          <div class="shortcut-row"><span>Pose &amp; move puppet</span><kbd>V</kbd></div>
+          <div class="shortcut-row"><span>Draw clay puppet</span><kbd>B</kbd></div>
+          <div class="shortcut-row"><span>Pull arm or leg</span><kbd>L</kbd></div>
+          <div class="shortcut-row"><span>Press &amp; dent clay</span><kbd>D</kbd></div>
+          <div class="shortcut-row"><span>Stickers &amp; letters</span><kbd>S</kbd></div>
+          <div class="shortcut-row"><span>Speech bubbles &amp; text</span><kbd>T</kbd></div>
+          <div class="shortcut-row"><span>Paint behind puppets</span><kbd>H</kbd></div>
+        </div>
+        <div class="help-col">
+          <h3>Playback &amp; files</h3>
+          <div class="shortcut-row"><span>Add frame</span><kbd>Space</kbd></div>
+          <div class="shortcut-row"><span>Play / pause</span><kbd>P</kbd></div>
+          <div class="shortcut-row"><span>Step frame</span><kbd>← / →</kbd></div>
+          <div class="shortcut-row"><span>Undo / redo</span><kbd>Ctrl+Z / Y</kbd></div>
+          <div class="shortcut-row"><span>Save .clm project</span><kbd>Ctrl+S</kbd></div>
+          <div class="shortcut-row"><span>Hide / show panels</span><kbd>Tab</kbd></div>
+          <div class="shortcut-row"><span>Open this guide</span><kbd>?</kbd></div>
+        </div>
+      </div>
+      <p class="help-note">Everything stays offline in your browser. Use <strong>File → Save .clm</strong> to keep a backup file you can reopen on any computer.</p>
+      <p class="help-note">Built on the MIT-licensed <strong>claymation</strong> 3D clay engine by Narinthon Yangngam, with three.js, mp4-muxer, gifenc, and Inter.</p>
+    </div>
+  </div>
+
+  <!-- What's New Modal -->
+  <div id="whats-new-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="whats-new-title" hidden>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2 id="whats-new-title" class="modal-title">What's new in ClayMotion</h2>
+        <button id="whats-new-close" type="button" class="modal-btn confirm">Got it</button>
+      </div>
+      <p class="modal-body">Everything stays 100% offline in your browser. Here is what students and teachers can do:</p>
+      <ul class="whats-new-list">
+        <li><strong>Play &amp; Studio modes</strong> — Sketch a clay creature on the warm tabletop, poke or pull limbs, then send it straight into Studio to animate.</li>
+        <li><strong>Flip, recolour &amp; mirror acts</strong> — Mirror a puppet left/right, recolour clay in one click, and flip quick-act moves to face either way.</li>
+        <li><strong>Props &amp; speech bubbles</strong> — Grab multi-colour 3D clay props from the Library (Ball, Tree, House, Car, Cake, Cloud, Sun, Heart) and add draggable dialogue bubbles with the <strong>Text (T)</strong> tool.</li>
+        <li><strong>Scene cuts &amp; camera</strong> — Change the 3D set, lighting, zoom, and pan per frame for dramatic close-ups and instant scene changes.</li>
+        <li><strong>Attach puppets &amp; motion paths</strong> — Attach props to a puppet so they travel together, and see curved motion paths across frames.</li>
+        <li><strong>Sound pops &amp; reverse film</strong> — Tag playful clay sounds on any frame or flip your whole film backwards from the <strong>File</strong> menu.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Unreadable Draft Recovery Modal -->
+  <div id="recovery-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="recovery-title" hidden>
+    <div class="modal-box modal-narrow">
+      <h2 id="recovery-title" class="modal-title">Saved draft could not be read</h2>
+      <p class="modal-body">Your last autosaved browser draft could not be opened cleanly. You can download a backup copy before starting fresh.</p>
+      <div class="modal-actions">
+        <button id="recovery-download" type="button" class="modal-btn alt">Download backup</button>
+        <button id="recovery-discard" type="button" class="modal-btn confirm">Start fresh</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

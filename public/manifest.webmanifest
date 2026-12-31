@@ -1,0 +1,16 @@
+{
+  "name": "ClayMotion",
+  "short_name": "ClayMotion",
+  "description": "Offline-first classroom 3D stop-motion clay animation studio",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#17161A",
+  "theme_color": "#211F24",
+  "icons": [
+    {
+      "src": "./icons/claymotion.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

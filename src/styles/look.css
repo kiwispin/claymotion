@@ -1,0 +1,243 @@
+/* ClayMotion's family look, shared with StickMotion and SketchMotion:
+   warm Night desk (default) and Paper light classroom themes, bundled Inter
+   font (zero external CDNs), stacked-frames logo with sculpted red clay
+   critter, readable sentence-case headings, and soft-blue "on" style. */
+
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-500.css';
+@import '@fontsource/inter/latin-600.css';
+@import '@fontsource/inter/latin-700.css';
+
+/* Night desk (dark, default) */
+:root {
+  --bg:          #17161A;
+  --bg2:         #211F24;
+  --bg3:         #2D2B31;
+  --bg4:         #38353D;
+  --border:      #3A373F;
+  --border2:     #4A4650;
+  --text:        #F1EEEA;
+  --text2:       #B9B4AE;
+  --text3:       #9A958F;
+  --accent:      #2F6BDB;
+  --accent2:     #2558BC;
+  --pencil:      #6EA2FF;
+  --pencil-soft: #1E2C47;
+  --font-ui:     Inter, 'Segoe UI', system-ui, sans-serif;
+}
+
+/* Desk-lamp glow over a subtle dot grid */
+#canvas-area {
+  background-image:
+    radial-gradient(ellipse 62% 72% at 50% 46%, rgba(255, 206, 140, 0.08), rgba(255, 206, 140, 0) 70%),
+    radial-gradient(circle, var(--border) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+}
+
+/* Family logo: stacked frames with sculpted red clay critter matching public/icons/claymotion.svg */
+.brand-mark {
+  background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='10' y='3' width='23' height='23' rx='6' fill='%231E2C47'/%3E%3Crect x='5' y='8' width='23' height='23' rx='6' fill='%23211F24' stroke='%236EA2FF' stroke-width='2.5'/%3E%3Cpath d='M10.5 25.5c-.8-3.8-.5-8.5 1.2-10.5.7-.8 1.5.7 2.4 1.2 1.5.8 3.2.8 4.7 0 .9-.5 1.7-2 2.4-1.2 1.7 2 2 6.7 1.2 10.5-1.5 1.6-10.4 1.6-11.9 0z' fill='%23DB3F28'/%3E%3Ccircle cx='14.2' cy='19.6' r='1.7' fill='%23FFF'/%3E%3Ccircle cx='18.8' cy='19.6' r='1.7' fill='%23FFF'/%3E%3Ccircle cx='14.4' cy='19.8' r='.8' fill='%231D2125'/%3E%3Ccircle cx='18.6' cy='19.8' r='.8' fill='%231D2125'/%3E%3C/svg%3E");
+}
+
+/* Readable sentence-case headings */
+.panel-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+}
+
+/* Soft-blue "on" style shared across tools and timeline toggles */
+.tool-btn.active,
+.tool-btn.active:hover {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 2px var(--pencil);
+}
+
+.pb-tag.on,
+.onion-btn.on,
+.pb-tag[aria-pressed="true"],
+.onion-btn[aria-pressed="true"] {
+  background: var(--pencil-soft);
+  border-color: var(--pencil);
+  color: var(--pencil);
+}
+
+.prop-value {
+  color: var(--pencil);
+}
+
+/* Help dialog confirm button uses primary blue rather than danger red */
+#help-modal .modal-btn.confirm,
+#whats-new-modal .modal-btn.confirm {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+#help-modal .modal-btn.confirm:hover,
+#whats-new-modal .modal-btn.confirm:hover {
+  background: var(--accent2);
+  border-color: var(--accent2);
+}
+
+.panel-select option {
+  background: var(--bg2);
+  color: var(--text);
+}
+
+[data-theme="light"] .fine-pose-details {
+  background: var(--bg3);
+  border-color: var(--border);
+}
+
+[data-theme="light"] .fine-pose-body {
+  background: var(--bg2);
+}
+
+[data-theme="light"] .panel-select {
+  background-color: var(--bg3);
+  border-color: var(--border2);
+  color: var(--text);
+}
+
+[data-theme="light"] #recolor-input {
+  background: var(--bg2);
+  border-color: var(--border2);
+}
+
+/* Mode switcher polish in Night and Paper themes */
+.mode-switcher {
+  background: var(--bg3);
+  border-color: var(--border);
+}
+
+.mode-btn.active {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 1px var(--pencil);
+}
+
+/* Keep Play Mode warm paper tabletop crisp regardless of UI chrome theme */
+#play-table {
+  background: radial-gradient(ellipse 92% 84% at 50% 42%, #f7f0e4 0%, #f3e7d3 58%, #e6d7be 100%);
+}
+
+[data-theme="light"] .mode-switcher {
+  background: var(--bg3);
+  border-color: var(--border2);
+}
+
+[data-theme="light"] .mode-btn.active {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 1px var(--pencil);
+}
+
+[data-theme="light"] #play-table {
+  background: radial-gradient(ellipse 92% 84% at 50% 42%, #f7f0e4 0%, #f3e7d3 58%, #e6d7be 100%);
+}
+
+/* Theme toggle icon swap (moon in Night, sun in Paper) */
+.theme-icon-paper {
+  display: none;
+}
+
+[data-theme="light"] .theme-icon-night {
+  display: none;
+}
+
+[data-theme="light"] .theme-icon-paper {
+  display: block;
+}
+
+/* Paper (light) classroom theme */
+[data-theme="light"] {
+  --bg:           #ECEEE8;
+  --bg2:          #FFFFFF;
+  --bg3:          #F0F2EE;
+  --bg4:          #E3E6E0;
+  --border:       #D6DAD3;
+  --border2:      #BCC2B9;
+  --text:         #1D2125;
+  --text2:        #4F565D;
+  --text3:        #626970;
+  --accent:       #2563EB;
+  --accent2:      #1D4FD0;
+  --pencil:       #1D4ED8;
+  --pencil-soft:  #E4ECFF;
+  --green:        #059669;
+  --amber:        #D97706;
+  --red:          #DC2626;
+  --red-hover:    #B91C1C;
+  --focus-ring:   #1D4ED8;
+  --menu-shadow:  0 12px 32px rgba(29, 33, 37, 0.14), 0 1px 3px rgba(29, 33, 37, 0.08);
+  --stage-shadow: 0 14px 40px rgba(29, 33, 37, 0.16), 0 0 0 1px rgba(29, 33, 37, 0.06);
+}
+
+[data-theme="light"] #canvas-area {
+  background-image: radial-gradient(circle, #C9CEC6 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+[data-theme="light"] .brand-mark {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect x='10' y='3' width='23' height='23' rx='6' fill='%23E4ECFF'/%3E%3Crect x='5' y='8' width='23' height='23' rx='6' fill='%23FFFFFF' stroke='%232563EB' stroke-width='2.5'/%3E%3Cpath d='M10.5 25.5c-.8-3.8-.5-8.5 1.2-10.5.7-.8 1.5.7 2.4 1.2 1.5.8 3.2.8 4.7 0 .9-.5 1.7-2 2.4-1.2 1.7 2 2 6.7 1.2 10.5-1.5 1.6-10.4 1.6-11.9 0z' fill='%23DB3F28'/%3E%3Ccircle cx='14.2' cy='19.6' r='1.7' fill='%23FFF'/%3E%3Ccircle cx='18.8' cy='19.6' r='1.7' fill='%23FFF'/%3E%3Ccircle cx='14.4' cy='19.8' r='.8' fill='%231D2125'/%3E%3Ccircle cx='18.6' cy='19.8' r='.8' fill='%231D2125'/%3E%3C/svg%3E");
+}
+
+[data-theme="light"] .modal-overlay {
+  background: rgba(29, 33, 37, 0.38);
+}
+
+[data-theme="light"] .modal-box {
+  box-shadow: 0 24px 64px rgba(29, 33, 37, 0.22), 0 2px 6px rgba(29, 33, 37, 0.08);
+}
+
+[data-theme="light"] .zoom-bar {
+  box-shadow: 0 4px 14px rgba(29, 33, 37, 0.12);
+}
+
+[data-theme="light"] #toast.error {
+  color: #B91C1C;
+}
+
+[data-theme="light"] .panel-btn.danger,
+[data-theme="light"] .pb-danger-btn {
+  color: #B91C1C;
+  background: rgba(220, 38, 38, 0.07);
+  border-color: rgba(220, 38, 38, 0.32);
+}
+
+[data-theme="light"] .panel-btn.danger:hover:not(:disabled),
+[data-theme="light"] .pb-danger-btn:hover:not(:disabled) {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+[data-theme="light"] .color-dot {
+  box-shadow: 0 0 0 1.5px var(--bg2), 0 0 0 2.5px rgba(29, 33, 37, 0.25);
+}
+
+/* Subtle custom scrollbars for panels & frame strip */
+.panel-body::-webkit-scrollbar,
+.frame-strip::-webkit-scrollbar,
+#left-toolbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.panel-body::-webkit-scrollbar-thumb,
+.frame-strip::-webkit-scrollbar-thumb,
+#left-toolbar::-webkit-scrollbar-thumb {
+  background: var(--border2);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.panel-body::-webkit-scrollbar-track,
+.frame-strip::-webkit-scrollbar-track,
+#left-toolbar::-webkit-scrollbar-track {
+  background: transparent;
+}

@@ -1,0 +1,30 @@
+{
+  "name": "claymotion",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Offline-first classroom 3D stop-motion clay animation studio built with Three.js and claymation",
+  "license": "MIT",
+  "author": "Kiwispin",
+  "homepage": "https://kiwispin.github.io/claymotion/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kiwispin/claymotion.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "build:portable": "vite build --mode portable",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "gifenc": "^1.0.3",
+    "three": "0.162.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vite-plugin-singlefile": "^2.3.3"
+  }
+}
