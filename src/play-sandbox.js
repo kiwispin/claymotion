@@ -367,6 +367,7 @@ export class PlaySandbox {
     if (!r) throw new Error('PlaySandbox requires rootEl');
     this._el = {
       table: r.querySelector('#play-table'),
+      bench: r.querySelector('#play-bench'),
       setCanvas: r.querySelector('#play-set'),
       ink: r.querySelector('#play-ink'),
       prompt: r.querySelector('#play-prompt'),
@@ -464,6 +465,12 @@ export class PlaySandbox {
       this._syncLayout();
     });
     this._ro.observe(this._el.setCanvas);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => {
+        if (!this._active || this._disposed) return;
+        this._syncPlayPopovers();
+      }, { signal });
+    }
 
     this._bindCanvasPointerEvents(signal);
 
@@ -710,6 +717,7 @@ export class PlaySandbox {
         el.stickerTray.hidden = !open;
         el.stickersBtn.setAttribute('aria-expanded', String(open));
         el.stickersBtn.classList.toggle('active', open);
+        this._syncPlayPopovers();
         this._begin();
         this._letStickerGrip();
         if (open && !this._beings.some((b) => b.d.stuck.length)) {
@@ -755,6 +763,7 @@ export class PlaySandbox {
         el.thickPop.hidden = !open;
         el.linesBtn.setAttribute('aria-expanded', String(open));
         el.linesBtn.classList.toggle('active', open);
+        this._syncPlayPopovers();
         this._begin();
       }, { signal });
     }
@@ -1050,6 +1059,33 @@ export class PlaySandbox {
     this._paint();
   }
 
+  _syncPlayPopovers() {
+    const el = this._el;
+    if (!el) return;
+    const trayOpen = Boolean(el.stickerTray && !el.stickerTray.hidden);
+    el.table?.classList.toggle('play-tray-open', trayOpen);
+    if (!el.table) return;
+    const tableRect = el.table.getBoundingClientRect();
+    if (trayOpen && el.stickerTray) {
+      const trayRect = el.stickerTray.getBoundingClientRect();
+      const benchTop = el.bench ? el.bench.getBoundingClientRect().top : tableRect.bottom;
+      const availH = Math.max(160, Math.min(440, Math.floor(benchTop - trayRect.top - 10)));
+      const availW = Math.max(200, Math.floor(tableRect.right - trayRect.left - 12));
+      el.stickerTray.style.maxHeight = `${availH}px`;
+      el.stickerTray.style.maxWidth = `${availW}px`;
+    } else if (el.stickerTray) {
+      el.stickerTray.style.maxHeight = '';
+      el.stickerTray.style.maxWidth = '';
+    }
+    if (el.thickPop && !el.thickPop.hidden) {
+      const popRect = el.thickPop.getBoundingClientRect();
+      const availW = Math.max(160, Math.floor(tableRect.right - popRect.left - 12));
+      el.thickPop.style.maxWidth = `${availW}px`;
+    } else if (el.thickPop) {
+      el.thickPop.style.maxWidth = '';
+    }
+  }
+
   _syncLayout() {
     if (!this._stage) return;
     const w = this._el.setCanvas.clientWidth;
@@ -1058,6 +1094,7 @@ export class PlaySandbox {
     this._sizeInk();
     this._stage.resize(w, h);
     this._layPalette();
+    this._syncPlayPopovers();
     this._refresh();
   }
 

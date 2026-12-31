@@ -346,27 +346,95 @@ function isModalOpen(el) {
   return Boolean(el && !el.hidden);
 }
 
+let activeMenu = null;
+
+function clearMenuPosition(menuEl) {
+  if (!menuEl) return;
+  menuEl.style.left = '';
+  menuEl.style.top = '';
+  menuEl.style.right = '';
+  menuEl.style.bottom = '';
+  menuEl.style.maxWidth = '';
+  menuEl.style.maxHeight = '';
+}
+
+function positionMenu(menuEl, btnEl, { align = 'left', placement = 'below' } = {}) {
+  if (!menuEl || !btnEl || menuEl.hidden) return;
+  const margin = 8;
+  const gap = 6;
+  const vv = window.visualViewport;
+  const vpLeft = vv ? vv.offsetLeft : 0;
+  const vpTop = vv ? vv.offsetTop : 0;
+  const vpW = vv ? vv.width : window.innerWidth;
+  const vpH = vv ? vv.height : window.innerHeight;
+  const maxW = Math.max(160, Math.floor(vpW - margin * 2));
+
+  menuEl.style.right = 'auto';
+  menuEl.style.bottom = 'auto';
+  menuEl.style.maxWidth = `${maxW}px`;
+  menuEl.style.maxHeight = '';
+
+  const btnRect = btnEl.getBoundingClientRect();
+  const menuRect = menuEl.getBoundingClientRect();
+  const mw = Math.min(menuRect.width || 204, maxW);
+  const mh = menuRect.height || 0;
+
+  let left = btnRect.left;
+  if (align === 'right') left = btnRect.right - mw;
+  else if (align === 'center') left = btnRect.left + btnRect.width / 2 - mw / 2;
+  left = Math.max(vpLeft + margin, Math.min(vpLeft + vpW - mw - margin, left));
+
+  const spaceBelow = vpTop + vpH - margin - (btnRect.bottom + gap);
+  const spaceAbove = (btnRect.top - gap) - (vpTop + margin);
+
+  let effectivePlacement = placement;
+  if (placement === 'below' && spaceBelow < Math.min(mh, 220) && spaceAbove > spaceBelow) {
+    effectivePlacement = 'above';
+  } else if (placement === 'above' && spaceAbove < Math.min(mh, 220) && spaceBelow > spaceAbove) {
+    effectivePlacement = 'below';
+  }
+
+  let top;
+  let maxH;
+  if (effectivePlacement === 'above') {
+    maxH = Math.max(120, Math.floor(spaceAbove));
+    const shownH = Math.min(mh, maxH);
+    top = Math.max(vpTop + margin, btnRect.top - gap - shownH);
+  } else {
+    maxH = Math.max(120, Math.floor(spaceBelow));
+    top = Math.max(vpTop + margin, Math.min(vpTop + vpH - margin - 120, btnRect.bottom + gap));
+  }
+
+  menuEl.style.left = `${Math.round(left)}px`;
+  menuEl.style.top = `${Math.round(top)}px`;
+  menuEl.style.maxHeight = `${maxH}px`;
+}
+
 function closeAllMenus() {
   if (dom['file-menu']) {
     dom['file-menu'].hidden = true;
     dom['file-menu'].classList.remove('open');
+    clearMenuPosition(dom['file-menu']);
   }
   if (dom['file-menu-btn']) dom['file-menu-btn'].setAttribute('aria-expanded', 'false');
 
   if (dom['export-menu']) {
     dom['export-menu'].hidden = true;
     dom['export-menu'].classList.remove('open');
+    clearMenuPosition(dom['export-menu']);
   }
   if (dom['export-menu-btn']) dom['export-menu-btn'].setAttribute('aria-expanded', 'false');
 
   if (dom['onion-menu']) {
     dom['onion-menu'].hidden = true;
     dom['onion-menu'].classList.remove('open');
+    clearMenuPosition(dom['onion-menu']);
   }
   if (dom['btn-onion-more']) dom['btn-onion-more'].setAttribute('aria-expanded', 'false');
+  activeMenu = null;
 }
 
-function toggleMenu(menuEl, btnEl) {
+function toggleMenu(menuEl, btnEl, opts = { align: 'left', placement: 'below' }) {
   if (!menuEl || !btnEl) return;
   const opening = menuEl.hidden;
   closeAllMenus();
@@ -374,6 +442,13 @@ function toggleMenu(menuEl, btnEl) {
     menuEl.hidden = false;
     menuEl.classList.add('open');
     btnEl.setAttribute('aria-expanded', 'true');
+    activeMenu = { menuEl, btnEl, opts };
+    positionMenu(menuEl, btnEl, opts);
+    requestAnimationFrame(() => {
+      if (activeMenu?.menuEl === menuEl && !menuEl.hidden) {
+        positionMenu(menuEl, btnEl, opts);
+      }
+    });
   }
 }
 
@@ -3167,15 +3242,15 @@ function wireEvents() {
   // Topbar menus
   dom['file-menu-btn']?.addEventListener('click', (e) => {
     e.stopPropagation();
-    toggleMenu(dom['file-menu'], dom['file-menu-btn']);
+    toggleMenu(dom['file-menu'], dom['file-menu-btn'], { align: 'left', placement: 'below' });
   });
   dom['export-menu-btn']?.addEventListener('click', (e) => {
     e.stopPropagation();
-    toggleMenu(dom['export-menu'], dom['export-menu-btn']);
+    toggleMenu(dom['export-menu'], dom['export-menu-btn'], { align: 'right', placement: 'below' });
   });
   dom['btn-onion-more']?.addEventListener('click', (e) => {
     e.stopPropagation();
-    toggleMenu(dom['onion-menu'], dom['btn-onion-more']);
+    toggleMenu(dom['onion-menu'], dom['btn-onion-more'], { align: 'center', placement: 'above' });
   });
 
   document.addEventListener('click', (e) => {
@@ -3781,11 +3856,36 @@ function wireEvents() {
   // Keyboard shortcuts
   window.addEventListener('keydown', onKeyDown);
 
-  // Resize observer
-  window.addEventListener('resize', () => {
+  // Resize observer & visualViewport sync (keeps iPad Safari bars/keyboard from shifting menus off-screen)
+  const syncViewportAndMenus = ({ resetScroll = false } = {}) => {
+    if (resetScroll && (window.scrollX !== 0 || window.scrollY !== 0)) {
+      window.scrollTo(0, 0);
+    }
+    if (activeMenu && !activeMenu.menuEl.hidden) {
+      positionMenu(activeMenu.menuEl, activeMenu.btnEl, activeMenu.opts);
+    }
     if (state.mode !== 'studio') return;
     resizeStageViewport();
     renderCurrentFrame();
+  };
+  window.addEventListener('resize', () => syncViewportAndMenus({ resetScroll: true }));
+  window.addEventListener('orientationchange', () => {
+    setTimeout(() => syncViewportAndMenus({ resetScroll: true }), 120);
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => syncViewportAndMenus({ resetScroll: true }));
+    window.visualViewport.addEventListener('scroll', () => syncViewportAndMenus({ resetScroll: false }));
+  }
+  document.addEventListener('focusout', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) {
+      setTimeout(() => {
+        if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+        if (activeMenu && !activeMenu.menuEl.hidden) {
+          positionMenu(activeMenu.menuEl, activeMenu.btnEl, activeMenu.opts);
+        }
+      }, 150);
+    }
   });
   if (typeof ResizeObserver === 'function' && dom['canvas-shell']) {
     const ro = new ResizeObserver(() => {
