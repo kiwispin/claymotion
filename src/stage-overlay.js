@@ -806,50 +806,50 @@ function evalNodeCurvePoint(nodes, segIndex, segT) {
 }
 
 function drawPinchRing(ctx, x, y, color, isActive) {
-  const r = isActive ? 5.6 : 4.8;
+  const r = isActive ? 6.2 : 5.4;
   ctx.save();
-  // Dark contrast outer halo
+  // Solid dark contrast outer halo
   ctx.beginPath();
-  ctx.arc(x, y, r + 1.1, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
-  ctx.lineWidth = 2.0;
+  ctx.arc(x, y, r + 1.2, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.lineWidth = 2.4;
   ctx.stroke();
 
-  // Translucent tactile pinch ring
+  // Dark-tinted tactile pinch ring with crisp white rim
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fillStyle = isActive ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.3)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = isActive ? 1.8 : 1.5;
+  ctx.lineWidth = isActive ? 2.0 : 1.7;
   ctx.stroke();
 
-  // Center wire tint dot
+  // High-contrast center obsidian dot
   ctx.beginPath();
-  ctx.arc(x, y, isActive ? 2.1 : 1.7, 0, Math.PI * 2);
-  ctx.fillStyle = color;
+  ctx.arc(x, y, isActive ? 2.2 : 1.8, 0, Math.PI * 2);
+  ctx.fillStyle = '#0f172a';
   ctx.fill();
   ctx.restore();
 }
 
 function drawRootMetalPin(ctx, x, y, bendable) {
-  const r = bendable ? 2.6 : 2.2;
+  const r = bendable ? 2.8 : 2.4;
   ctx.beginPath();
-  ctx.arc(x, y, r + 0.85, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.46)';
+  ctx.arc(x, y, r + 0.8, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
   ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#1e293b';
+  ctx.fillStyle = '#0f172a';
   ctx.fill();
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1.2;
   ctx.stroke();
 
   // Tiny metallic catchlight on the twisted eye-loop
   ctx.beginPath();
-  ctx.arc(x - 0.7, y - 0.7, 0.65, 0, Math.PI * 2);
+  ctx.arc(x - 0.65, y - 0.65, 0.6, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
   ctx.fill();
 }
@@ -1192,58 +1192,57 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
         (isHover && hoverBoneHit?.hitKind === 'bead' && hoverBoneHit.nodeIndex === m);
 
       if (beadHot) {
-        const beadR = 5.6;
+        const beadR = 6.2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, beadR + 1.2, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
+        ctx.arc(p.x, p.y, beadR + 1.4, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
         ctx.fill();
 
         ctx.beginPath();
         ctx.arc(p.x, p.y, beadR, 0, Math.PI * 2);
-        ctx.fillStyle = color;
+        ctx.fillStyle = '#0f172a';
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.9;
+        ctx.lineWidth = 2.1;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 1.7, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
+        ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = color;
         ctx.fill();
       } else {
-        const ringR = hot ? 2.9 : 2.5;
+        const ringR = hot ? 4.3 : 3.8;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, ringR + 0.85, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+        ctx.arc(p.x, p.y, ringR + 1.1, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
+        ctx.fill();
 
         ctx.beginPath();
         ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.fillStyle = '#0f172a';
         ctx.fill();
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.7;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 1.0, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 1.15, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
       }
     }
   }
 
-  // Tip grab bead at nodes[M-1] (compact at rest so plush chenille tip shows through; blooms cleanly on hover/drag)
+  // Tip grab bead at nodes[M-1] (high-contrast obsidian bullseye on wire-color bead)
   const tip = nodes[lastIdx];
   const tipHot =
     (isActive && (!activeBoneHit || (activeBoneHit.hitKind === 'bead' && activeBoneHit.nodeIndex === lastIdx))) ||
     (isHover && (!hoverBoneHit || (hoverBoneHit.hitKind === 'bead' && hoverBoneHit.nodeIndex === lastIdx)));
-  const tipR = bendable ? (tipHot ? 6.6 : 3.9) : (tipHot ? 6.0 : 3.4);
+  const tipR = bendable ? (tipHot ? 7.2 : 5.0) : (tipHot ? 6.4 : 4.2);
 
   ctx.beginPath();
-  ctx.arc(tip.x, tip.y, tipR + 1.0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
+  ctx.arc(tip.x, tip.y, tipR + 1.4, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
   ctx.fill();
 
   ctx.beginPath();
@@ -1251,20 +1250,13 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = tipHot ? 2.0 : 1.5;
+  ctx.lineWidth = tipHot ? 2.2 : 1.8;
   ctx.stroke();
 
-  if (tipHot) {
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 2.0, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-  } else {
-    ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 1.15, 0, Math.PI * 2);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fill();
-  }
+  ctx.beginPath();
+  ctx.arc(tip.x, tip.y, tipHot ? 2.4 : 2.0, 0, Math.PI * 2);
+  ctx.fillStyle = '#0f172a';
+  ctx.fill();
 
   // Tactile pinch ring when hovering or dragging directly on a wire segment between beads
   if (bendable) {
@@ -1382,23 +1374,23 @@ function drawBoneDraft(ctx, draft, cssW, cssH) {
   ctx.globalAlpha = 0.92;
   drawRootMetalPin(ctx, first.x, first.y, true);
 
-  // Subtle tip grab bead
+  // Tip grab bead (matches high-contrast obsidian bullseye style)
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 5.2, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+  ctx.arc(last.x, last.y, 6.4, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 4.1, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 5.0, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 1.8;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 1.2, 0, Math.PI * 2);
-  ctx.fillStyle = '#e2e8f0';
+  ctx.arc(last.x, last.y, 2.0, 0, Math.PI * 2);
+  ctx.fillStyle = '#0f172a';
   ctx.fill();
 
   ctx.globalAlpha = 1;
