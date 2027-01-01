@@ -354,4 +354,67 @@ describe('project-package (.clm ZIP)', () => {
     const missingFixed = normalizeProject(raw);
     assert.equal(missingFixed.frames[0].poses['actor-cat'].parentId, null);
   });
+
+  it('round-trips actor.bones and pose.joints in a .clm ZIP and stays backward-compatible with v1 files', async () => {
+    const project = createStarterProject();
+    project.cast[0].bones.push({
+      id: 'ear-l',
+      name: 'Left ear',
+      root: [-0.45, 1.05],
+      tip: [-0.55, 1.24],
+      radius: 0.16
+    });
+    project.frames[0].poses['actor-cat'].joints = {
+      'bone:tail': 0.55,
+      'bone:leg-l': -0.32,
+      'bone:ear-l': 0.18,
+      'pull:0': 0.25
+    };
+
+    const packed = await packageProjectBytes(project);
+    const restored = await parseProjectBytes(packed);
+    assert.equal(restored.cast[0].bones.length, 4);
+    assert.deepEqual(restored.cast[0].bones[3], {
+      id: 'ear-l',
+      name: 'Left ear',
+      root: [-0.45, 1.05],
+      tip: [-0.55, 1.24],
+      radius: 0.16
+    });
+    assert.deepEqual(restored.frames[0].poses['actor-cat'].joints, {
+      'bone:tail': 0.55,
+      'bone:leg-l': -0.32,
+      'bone:ear-l': 0.18,
+      'pull:0': 0.25
+    });
+
+    // Legacy v1 project lacking actor.bones and pose.joints
+    const legacy = {
+      version: 1,
+      name: 'No Bones v1',
+      stage: { width: 960, height: 540, fps: 12 },
+      cast: [
+        {
+          id: 'old-cat',
+          name: 'Old Cat',
+          seed: 5,
+          scale: 1,
+          eyes: true,
+          ops: [{ stroke: [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0]], color: 'tomato', width: 1 }]
+        }
+      ],
+      frames: [
+        {
+          id: 'f1',
+          hold: 1,
+          poses: { 'old-cat': { x: 0.1 } }
+        }
+      ]
+    };
+    const legacyBytes = new TextEncoder().encode(JSON.stringify(legacy));
+    const parsedLegacy = await parseProjectBytes(legacyBytes);
+    assert.deepEqual(parsedLegacy.cast[0].bones, []);
+    assert.deepEqual(parsedLegacy.frames[0].poses['old-cat'].joints, {});
+    assert.equal(parsedLegacy.frames[0].poses['old-cat'].x, 0.1);
+  });
 });

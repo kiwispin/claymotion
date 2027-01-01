@@ -114,11 +114,34 @@ const CAPTION_COLORS = [
   { label: 'Dark', hex: '#1d2125', textColor: '#f8fafc' }
 ];
 
+const isStudioLike = (m = state.mode) => m === 'studio' || m === 'pro';
+
+function normalizeAngle(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function nextBoneName(actor) {
+  const existing = new Set((actor?.bones || []).map((b) => String(b.name || '').toLowerCase()));
+  let idx = (actor?.bones?.length || 0) + 1;
+  while (existing.has(`bone ${idx}`)) idx += 1;
+  return `Bone ${idx}`;
+}
+
 const state = {
   mode: 'studio',
   playSandbox: null,
   playMountPromise: null,
   pendingTransferActors: null,
+
+  // Pro mode bone rigging
+  showBones: true,
+  activeBoneId: null,
+  hoverBoneId: null,
+  boneDraft: null,
+  cachedSkeleton: null,
 
   project: createStarterProject(),
   currentFrameIndex: 0,
@@ -211,15 +234,15 @@ const state = {
 const dom = {};
 function cacheDom() {
   const ids = [
-    'topbar', 'mode-switcher', 'mode-play', 'mode-studio', 'play-shell',
+    'topbar', 'mode-switcher', 'mode-play', 'mode-studio', 'mode-pro', 'play-shell',
     'file-menu-btn', 'file-menu', 'menu-new', 'menu-open', 'menu-save', 'menu-library', 'menu-reverse', 'menu-whats-new',
     'project-file-input', 'project-name', 'save-indicator', 'save-dot', 'save-text',
     'btn-undo', 'btn-redo', 'btn-sound', 'btn-theme', 'btn-help',
     'export-menu-btn', 'export-menu', 'export-mp4', 'export-webm', 'export-gif', 'export-png', 'export-zip',
-    'tool-pose', 'tool-draw', 'tool-pull', 'tool-dent', 'tool-stickers', 'tool-text', 'tool-library', 'tool-behind',
+    'tool-pose', 'tool-rig', 'tool-draw', 'tool-pull', 'tool-dent', 'tool-stickers', 'tool-text', 'tool-library', 'tool-behind',
     'canvas-shell', 'canvas-area', 'stage-viewport', 'stage-webgl', 'stage-onion', 'stage-overlay',
     'draw-action-bar', 'btn-finish-clay', 'btn-undo-ink', 'btn-clear-ink',
-    'zoom-out', 'zoom-label', 'zoom-in', 'zoom-fit', 'panels-toggle', 'panels-show', 'toast',
+    'zoom-out', 'zoom-label', 'zoom-in', 'zoom-fit', 'btn-show-bones', 'panels-toggle', 'panels-show', 'toast',
     'tab-puppet', 'tab-stage', 'panel-puppet', 'panel-stage',
     'sec-draw-opts', 'clay-color-grid', 'clay-custom-color', 'clay-color-dot',
     'stroke-width', 'stroke-width-val', 'chk-auto-eyes', 'chk-draw-on-selected',
@@ -231,7 +254,8 @@ function cacheDom() {
     'sec-text', 'btn-add-caption', 'caption-editor', 'caption-text',
     'caption-style-buttons', 'caption-tail-buttons', 'caption-size', 'caption-size-val',
     'caption-color-grid', 'btn-del-caption',
-    'sec-pose', 'actor-select-list', 'actor-name-input', 'chk-actor-visible',
+    'sec-pose', 'sec-bones', 'bone-list', 'btn-reset-bones', 'btn-add-bone-mode', 'btn-clear-custom-bones',
+    'actor-select-list', 'actor-name-input', 'chk-actor-visible',
     'btn-flip-actor', 'recolor-input', 'btn-recolor-all', 'pose-parent', 'fine-pose-details', 'pose-legs-wrap',
     'pose-z', 'pose-z-val', 'pose-scale', 'pose-scale-val', 'pose-squash', 'pose-squash-val',
     'pose-bend', 'pose-bend-val', 'pose-lean', 'pose-lean-val', 'pose-turn', 'pose-turn-val',
@@ -696,7 +720,8 @@ function renderOverlay({ interactive = false } = {}) {
       }
     : null;
 
-  const isDraggingPose = state.drag?.kind === 'body' || state.drag?.kind === 'handle';
+  const isDraggingPose =
+    state.drag?.kind === 'body' || state.drag?.kind === 'handle' || state.drag?.kind === 'bone';
   const isDraggingMove =
     state.drag?.kind === 'body' ||
     (state.drag?.kind === 'handle' && state.drag.handle === 'move');
@@ -717,11 +742,29 @@ function renderOverlay({ interactive = false } = {}) {
     }
   }
 
+  const showBonesNow = state.mode === 'pro' && Boolean(state.showBones);
+  let skeleton = null;
+  if (
+    showBonesNow &&
+    !state.playing &&
+    state.selectedActorId &&
+    (state.tool === 'pose' || state.tool === 'rig') &&
+    typeof engine?.projectActorSkeleton === 'function'
+  ) {
+    skeleton = engine.projectActorSkeleton(state.selectedActorId, state.overlayRect);
+  }
+  state.cachedSkeleton = skeleton;
+
   overlay.render({
     bounds,
     pose,
     activeHandle: state.drag?.kind === 'handle' ? state.drag.handle : null,
     hoverHandle: state.hoverHandle,
+    skeleton,
+    showBones: showBonesNow,
+    activeBoneId: state.activeBoneId,
+    hoverBoneId: state.hoverBoneId,
+    boneDraft: state.boneDraft,
     pendingStrokes: pendingCssStrokes,
     liveStroke,
     livePull,
@@ -780,7 +823,7 @@ function scheduleThumbnailCapture(delayMs = 160) {
 }
 
 function captureDirtyThumbnail() {
-  if (!engine || state.mode !== 'studio' || state.playing || state.drag || state.exporting) return;
+  if (!engine || !isStudioLike() || state.playing || state.drag || state.exporting) return;
   const frames = state.project.frames;
   const cur = currentFrame();
   if (!cur) return;
@@ -849,8 +892,9 @@ function updateThumbImage(frameId, dataUrl) {
 // ============================================================================
 
 function setTool(nextTool) {
-  const valid = ['pose', 'draw', 'pull', 'dent', 'stickers', 'text', 'behind'];
+  const valid = ['pose', 'rig', 'draw', 'pull', 'dent', 'stickers', 'text', 'behind'];
   if (!valid.includes(nextTool)) return;
+  if (nextTool === 'rig' && state.mode !== 'pro') nextTool = 'pose';
 
   if (state.tool === 'draw' && nextTool !== 'draw' && state.pendingStrokes.length > 0) {
     finishPendingClay();
@@ -860,11 +904,15 @@ function setTool(nextTool) {
   if (nextTool !== 'behind') state.lastForegroundTool = nextTool;
   cancelPendingOverlayMove();
   state.hoverHandle = null;
+  state.activeBoneId = null;
+  state.hoverBoneId = null;
+  state.boneDraft = null;
   state.statusPill = null;
   state.behindCursor = null;
 
   const map = {
     pose: dom['tool-pose'],
+    rig: dom['tool-rig'],
     draw: dom['tool-draw'],
     pull: dom['tool-pull'],
     dent: dom['tool-dent'],
@@ -920,7 +968,9 @@ function syncRightPanelVisibility() {
   if (dom['sec-text']) dom['sec-text'].hidden = state.tool !== 'text';
 
   const hasActor = Boolean(selectedActor());
+  const showBonesSec = hasActor && (state.tool === 'pose' || state.tool === 'rig');
   if (dom['sec-pose']) dom['sec-pose'].hidden = !hasActor;
+  if (dom['sec-bones']) dom['sec-bones'].hidden = !showBonesSec;
   if (dom['sec-pose-empty']) dom['sec-pose-empty'].hidden = hasActor;
 }
 
@@ -1132,6 +1182,69 @@ function onOverlayPointerDown(e) {
     dom['stage-overlay'].setPointerCapture?.(e.pointerId);
   } catch {}
   const [sx, sy] = getOverlayCssPoint(e, true);
+
+  if (
+    state.mode === 'pro' &&
+    state.showBones &&
+    (state.tool === 'pose' || state.tool === 'rig') &&
+    typeof overlay.hitTestBone === 'function'
+  ) {
+    const skel = state.cachedSkeleton?.actorId === state.selectedActorId
+      ? state.cachedSkeleton
+      : (typeof engine.projectActorSkeleton === 'function' && state.selectedActorId
+          ? (state.cachedSkeleton = engine.projectActorSkeleton(state.selectedActorId, state.overlayRect))
+          : null);
+    const boneHit = overlay.hitTestBone(sx, sy, skel);
+    if (boneHit && state.selectedActorId) {
+      pushUndoSnapshot();
+      const frame = currentFrame();
+      const pose = ensurePose(frame, state.selectedActorId);
+      pose.joints = { ...(pose.joints || {}) };
+      state.activeBoneId = boneHit.id;
+      state.hoverBoneId = null;
+      state.hoverHandle = null;
+      state.drag = {
+        kind: 'bone',
+        pointerId: e.pointerId,
+        actorId: state.selectedActorId,
+        bone: boneHit,
+        startAngle: Number(boneHit.angle) || 0,
+        startPointerAngle: Math.atan2(sy - boneHit.y0, sx - boneHit.x0),
+        flipX: Boolean(skel?.flipX),
+        mutated: false
+      };
+      renderOverlay({ interactive: true });
+      return;
+    }
+  }
+
+  if (state.mode === 'pro' && state.tool === 'rig') {
+    const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
+    if (hit && hit.actorId !== state.selectedActorId) {
+      selectActor(hit.actorId);
+    }
+    const actorId = hit?.actorId || state.selectedActorId;
+    if (!actorId) {
+      toast('Select or click a puppet first to draw a bone.');
+      return;
+    }
+    state.boneDraft = { x0: sx, y0: sy, x1: sx, y1: sy };
+    state.drag = {
+      kind: 'rig-draw',
+      pointerId: e.pointerId,
+      actorId,
+      x0: sx,
+      y0: sy,
+      x1: sx,
+      y1: sy,
+      clientX0: e.clientX,
+      clientY0: e.clientY,
+      clientX1: e.clientX,
+      clientY1: e.clientY
+    };
+    renderOverlay({ interactive: true });
+    return;
+  }
 
   if (state.tool === 'pose') {
     const bounds = currentBounds();
@@ -1359,12 +1472,28 @@ function applyOverlayHoverMove(sample) {
     return;
   }
 
-  if (state.tool === 'pose' && !state.playing) {
-    const nextHover = overlay.hitTestHandle(sx, sy, currentBounds());
-    if (nextHover !== state.hoverHandle) {
-      state.hoverHandle = nextHover;
-      dom['stage-overlay'].style.cursor = nextHover ? 'grab' : '';
-      renderOverlay();
+  if ((state.tool === 'pose' || state.tool === 'rig') && !state.playing) {
+    if (state.mode === 'pro' && state.showBones && typeof overlay.hitTestBone === 'function') {
+      const nextBone = overlay.hitTestBone(sx, sy, state.cachedSkeleton);
+      const nextBoneId = nextBone?.id || null;
+      if (nextBoneId !== state.hoverBoneId) {
+        state.hoverBoneId = nextBoneId;
+        if (nextBoneId) state.hoverHandle = null;
+        dom['stage-overlay'].style.cursor = nextBoneId ? 'grab' : (state.hoverHandle ? 'grab' : (state.tool === 'rig' ? 'crosshair' : ''));
+        renderOverlay();
+      }
+      if (nextBoneId) return;
+    } else if (state.hoverBoneId) {
+      state.hoverBoneId = null;
+    }
+
+    if (state.tool === 'pose') {
+      const nextHover = overlay.hitTestHandle(sx, sy, currentBounds());
+      if (nextHover !== state.hoverHandle) {
+        state.hoverHandle = nextHover;
+        dom['stage-overlay'].style.cursor = nextHover ? 'grab' : '';
+        renderOverlay();
+      }
     }
   }
 }
@@ -1376,6 +1505,41 @@ function applyOverlayDragMove(sample) {
 
   if (state.tool === 'behind') {
     state.behindCursor = { x: sx, y: sy };
+  }
+
+  if (d.kind === 'bone') {
+    const frame = currentFrame();
+    const pose = ensurePose(frame, d.actorId);
+    const delta = normalizeAngle(Math.atan2(sy - d.bone.y0, sx - d.bone.x0) - d.startPointerAngle);
+    const worldDelta = -delta * (d.flipX ? -1 : 1);
+    if (d.bone.kind === 'spine') {
+      // claydoodle bend > 0 curves the spine toward +X (clockwise on screen)
+      pose.bend = round3(clampNum(d.startAngle - worldDelta * 0.65, -0.75, 0.75, 0));
+      state.statusPill = `Spine: ${Math.round((pose.bend * 180) / Math.PI)}°`;
+    } else if (d.bone.kind === 'head') {
+      // hull.rotation.z (lean) > 0 rotates +Y toward -X (counter-clockwise on screen)
+      pose.lean = round3(clampNum(d.startAngle + worldDelta, -1.2, 1.2, 0));
+      state.statusPill = `Head: ${Math.round((pose.lean * 180) / Math.PI)}°`;
+    } else {
+      const nextAngle = round3(clampNum(d.startAngle + worldDelta, -2.6, 2.6, 0));
+      if (!pose.joints || typeof pose.joints !== 'object') pose.joints = {};
+      if (Math.abs(nextAngle) < 1e-4) delete pose.joints[d.bone.id];
+      else pose.joints[d.bone.id] = nextAngle;
+      state.statusPill = `${d.bone.name}: ${nextAngle >= 0 ? '+' : ''}${Math.round((nextAngle * 180) / Math.PI)}°`;
+    }
+    d.mutated = true;
+    renderCurrentFrame({ interactive: true });
+    return;
+  }
+
+  if (d.kind === 'rig-draw') {
+    d.x1 = sx;
+    d.y1 = sy;
+    d.clientX1 = sample.clientX;
+    d.clientY1 = sample.clientY;
+    state.boneDraft = { x0: d.x0, y0: d.y0, x1: sx, y1: sy };
+    renderOverlay({ interactive: true });
+    return;
   }
 
   if (d.kind === 'handle' || d.kind === 'body') {
@@ -1555,6 +1719,7 @@ function onOverlayPointerUp(e) {
     applyOverlayDragMove(finalSample);
   }
 
+  const overlayRectForRelease = state.overlayRect;
   try {
     dom['stage-overlay'].releasePointerCapture?.(e.pointerId);
   } catch {}
@@ -1562,11 +1727,46 @@ function onOverlayPointerUp(e) {
   state.statusPill = null;
   state.overlayRect = null;
 
+  if (d.kind === 'bone') {
+    state.activeBoneId = null;
+    if (d.mutated) {
+      markFrameDirty(state.currentFrameIndex);
+      setDirty(true);
+      renderCurrentFrame({ interactive: false });
+      syncPoseControls();
+      syncBoneControls();
+    } else {
+      renderOverlay();
+    }
+    return;
+  }
+
+  if (d.kind === 'rig-draw') {
+    state.boneDraft = null;
+    const lenPx = Math.hypot(d.x1 - d.x0, d.y1 - d.y0);
+    if (e.type !== 'pointercancel' && lenPx >= 16 && typeof engine?.clientToActorBoneLocal === 'function') {
+      const root = engine.clientToActorBoneLocal(d.actorId, d.clientX0, d.clientY0, overlayRectForRelease);
+      const tip = engine.clientToActorBoneLocal(d.actorId, d.clientX1, d.clientY1, overlayRectForRelease);
+      if (
+        Array.isArray(root) && Array.isArray(tip) &&
+        Number.isFinite(root[0]) && Number.isFinite(root[1]) &&
+        Number.isFinite(tip[0]) && Number.isFinite(tip[1]) &&
+        Math.hypot(tip[0] - root[0], tip[1] - root[1]) > 0.02
+      ) {
+        addBone(d.actorId, { root, tip, radius: 0.28 });
+        return;
+      }
+    }
+    renderOverlay();
+    return;
+  }
+
   if (d.kind === 'handle' || d.kind === 'body') {
     if (d.mutated) {
       markFrameDirty(state.currentFrameIndex);
       setDirty(true);
       syncPoseControls();
+      syncBoneControls();
       renderCurrentFrame({ interactive: false });
     } else {
       renderOverlay();
@@ -1678,8 +1878,9 @@ function onOverlayPointerLeave() {
   if (state.tool === 'behind') {
     state.behindCursor = null;
     renderOverlay();
-  } else if (state.hoverHandle && !state.drag) {
+  } else if ((state.hoverHandle || state.hoverBoneId) && !state.drag) {
     state.hoverHandle = null;
+    state.hoverBoneId = null;
     dom['stage-overlay'].style.cursor = '';
     renderOverlay();
   }
@@ -1695,10 +1896,309 @@ function selectActor(actorId) {
     : null;
   if (nextId === state.selectedActorId) return;
   state.selectedActorId = nextId;
+  state.activeBoneId = null;
+  state.hoverBoneId = null;
+  state.cachedSkeleton = null;
   syncRightPanelVisibility();
   syncActorListUI();
   syncPoseControls();
+  syncBoneControls();
   renderOverlay();
+}
+
+function setJoint(actorId, boneId, radians, { pushUndo = false, render = true, sync = true, dirty = true } = {}) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor || !boneId) return null;
+  const pose = ensurePose(currentFrame(), actor.id);
+  const val = Number(radians);
+  if (!Number.isFinite(val)) return null;
+  if (pushUndo) pushUndoSnapshot();
+
+  let clamped;
+  if (boneId === 'spine') {
+    clamped = round3(clampNum(val, -0.75, 0.75, 0));
+    pose.bend = clamped;
+  } else if (boneId === 'head') {
+    clamped = round3(clampNum(val, -1.2, 1.2, 0));
+    pose.lean = clamped;
+  } else {
+    clamped = round3(clampNum(val, -2.6, 2.6, 0));
+    const nextJoints = { ...(pose.joints || {}) };
+    if (Math.abs(clamped) < 1e-4) delete nextJoints[boneId];
+    else nextJoints[boneId] = clamped;
+    pose.joints = nextJoints;
+  }
+
+  if (render) renderCurrentFrame();
+  if (sync) {
+    syncPoseControls();
+    syncBoneControls();
+  }
+  if (dirty) {
+    markFrameDirty(state.currentFrameIndex);
+    setDirty(true);
+  }
+  return clamped;
+}
+
+function addBone(actorId, boneSpec = {}) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor) return null;
+  const root = boneSpec.root;
+  const tip = boneSpec.tip;
+  if (
+    !Array.isArray(root) || !Array.isArray(tip) ||
+    !Number.isFinite(Number(root[0])) || !Number.isFinite(Number(root[1])) ||
+    !Number.isFinite(Number(tip[0])) || !Number.isFinite(Number(tip[1]))
+  ) {
+    return null;
+  }
+  const bone = {
+    id: String(boneSpec.id || makeId('b')),
+    name: String(boneSpec.name || nextBoneName(actor)).slice(0, 32),
+    root: [round3(Number(root[0])), round3(Number(root[1]))],
+    tip: [round3(Number(tip[0])), round3(Number(tip[1]))],
+    radius: round3(clampNum(boneSpec.radius ?? 0.28, 0.08, 1.2, 0.28))
+  };
+  pushUndoSnapshot();
+  actor.bones = [...(Array.isArray(actor.bones) ? actor.bones : []), bone];
+  engine?.syncCast(state.project.cast);
+  markAllFramesDirty();
+  renderCurrentFrame({ interactive: false });
+  syncBoneControls();
+  setDirty(true);
+  plop();
+  toast(`Added bone ${bone.name}`);
+  return bone;
+}
+
+function removeBone(actorId, boneId) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor || !Array.isArray(actor.bones)) return false;
+  const rawId = String(boneId || '').replace(/^bone:/, '');
+  const idx = actor.bones.findIndex((b) => b.id === rawId);
+  if (idx < 0) return false;
+  const removed = actor.bones[idx];
+  const jointKey = `bone:${rawId}`;
+
+  pushUndoSnapshot();
+  actor.bones = actor.bones.filter((_, i) => i !== idx);
+  for (const frame of state.project.frames) {
+    const p = frame.poses?.[actor.id];
+    if (p?.joints && jointKey in p.joints) {
+      const nextJoints = { ...p.joints };
+      delete nextJoints[jointKey];
+      p.joints = nextJoints;
+    }
+  }
+  if (state.activeBoneId === jointKey) state.activeBoneId = null;
+  if (state.hoverBoneId === jointKey) state.hoverBoneId = null;
+  engine?.syncCast(state.project.cast);
+  markAllFramesDirty();
+  renderCurrentFrame({ interactive: false });
+  syncBoneControls();
+  setDirty(true);
+  thup(0.6);
+  toast(`Removed bone ${removed.name || rawId}`);
+  return true;
+}
+
+function resetBones(actorId = state.selectedActorId) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor) return;
+  const pose = ensurePose(currentFrame(), actor.id);
+  pushUndoSnapshot();
+  pose.joints = {};
+  pose.bend = 0;
+  pose.lean = 0;
+  markFrameDirty(state.currentFrameIndex);
+  renderCurrentFrame({ interactive: false });
+  syncPoseControls();
+  syncBoneControls();
+  setDirty(true);
+  toast('Bones reset');
+}
+
+function clearCustomBones(actorId = state.selectedActorId) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor) return;
+  if (!Array.isArray(actor.bones) || actor.bones.length === 0) {
+    toast('No custom bones on this puppet yet.');
+    return;
+  }
+  pushUndoSnapshot();
+  actor.bones = [];
+  for (const frame of state.project.frames) {
+    const p = frame.poses?.[actor.id];
+    if (p?.joints) {
+      const nextJoints = {};
+      for (const [k, v] of Object.entries(p.joints)) {
+        if (!k.startsWith('bone:')) nextJoints[k] = v;
+      }
+      p.joints = nextJoints;
+    }
+  }
+  state.activeBoneId = null;
+  state.hoverBoneId = null;
+  engine?.syncCast(state.project.cast);
+  markAllFramesDirty();
+  renderCurrentFrame({ interactive: false });
+  syncBoneControls();
+  setDirty(true);
+  thup(0.6);
+  toast('Cleared custom bones');
+}
+
+function getSkeleton(actorId = state.selectedActorId) {
+  if (!engine || !actorId) return null;
+  if (typeof engine.projectActorSkeleton === 'function') {
+    return engine.projectActorSkeleton(actorId, state.overlayRect);
+  }
+  return engine.getActorInfo(actorId)?.doodle?.getSkeleton?.() || null;
+}
+
+function syncBoneToggleButton() {
+  const btn = dom['btn-show-bones'];
+  if (!btn) return;
+  const on = Boolean(state.showBones);
+  btn.classList.toggle('on', on);
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function toggleShowBones() {
+  state.showBones = !state.showBones;
+  if (!state.showBones) {
+    state.activeBoneId = null;
+    state.hoverBoneId = null;
+    state.cachedSkeleton = null;
+  }
+  syncBoneToggleButton();
+  renderOverlay();
+}
+
+function syncBoneControls() {
+  syncBoneToggleButton();
+  const list = dom['bone-list'];
+  if (!list) return;
+  const actor = selectedActor();
+  if (!actor) {
+    list.innerHTML = '';
+    list.dataset.bonesSig = '';
+    return;
+  }
+  const frame = currentFrame();
+  const pose = ensurePose(frame, actor.id);
+  const rawSkel = getSkeleton(actor.id);
+  const bones = Array.isArray(rawSkel?.bones)
+    ? rawSkel.bones
+    : (Array.isArray(rawSkel) ? rawSkel : []);
+
+  const sig = `${actor.id}::${bones.map((b) => `${b.id}:${b.name}:${b.kind}:${b.removable ? 1 : 0}`).join('|')}`;
+  if (list.dataset.bonesSig !== sig) {
+    list.innerHTML = '';
+    list.dataset.bonesSig = sig;
+    if (bones.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'panel-hint';
+      empty.textContent = 'No bones yet — use Rig (R) to draw one on this puppet.';
+      list.appendChild(empty);
+    } else {
+      for (const bone of bones) {
+        const row = document.createElement('div');
+        row.className = 'bone-row';
+        row.dataset.boneId = bone.id;
+
+        const minDeg = bone.kind === 'spine' ? -43 : (bone.kind === 'head' ? -68 : -145);
+        const maxDeg = bone.kind === 'spine' ? 43 : (bone.kind === 'head' ? 68 : 145);
+        const badgeKind = bone.kind === 'spine' || bone.kind === 'head'
+          ? 'spine'
+          : (bone.kind === 'bone' ? 'custom' : 'limb');
+
+        const head = document.createElement('div');
+        head.className = 'bone-row-head';
+
+        const titleWrap = document.createElement('span');
+        titleWrap.className = 'bone-row-title';
+        const badge = document.createElement('span');
+        badge.className = `bone-badge bone-badge-${badgeKind}`;
+        badge.dataset.kind = badgeKind;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'bone-row-name';
+        nameEl.textContent = bone.name || bone.id;
+        titleWrap.appendChild(badge);
+        titleWrap.appendChild(nameEl);
+
+        const rightWrap = document.createElement('span');
+        rightWrap.className = 'bone-row-actions';
+        const valEl = document.createElement('span');
+        valEl.className = 'bone-row-val';
+        rightWrap.appendChild(valEl);
+
+        if (bone.removable) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'bone-del-btn';
+          delBtn.title = `Remove ${bone.name || 'bone'}`;
+          delBtn.setAttribute('aria-label', `Remove ${bone.name || 'bone'}`);
+          delBtn.textContent = '×';
+          delBtn.addEventListener('click', () => removeBone(actor.id, bone.boneId || bone.id));
+          rightWrap.appendChild(delBtn);
+        }
+
+        head.appendChild(titleWrap);
+        head.appendChild(rightWrap);
+
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.className = 'bone-slider';
+        slider.min = String(minDeg);
+        slider.max = String(maxDeg);
+        slider.step = '1';
+        let pushed = false;
+        slider.addEventListener('pointerdown', () => { pushed = false; });
+        slider.addEventListener('input', () => {
+          if (!pushed) {
+            pushUndoSnapshot();
+            pushed = true;
+          }
+          const deg = Number(slider.value) || 0;
+          const rad = (deg * Math.PI) / 180;
+          valEl.textContent = `${deg > 0 ? '+' : ''}${Math.round(deg)}°`;
+          setJoint(actor.id, bone.id, rad, { pushUndo: false, render: true, sync: false, dirty: false });
+          if (bone.kind === 'spine' || bone.kind === 'head') syncPoseControls();
+        });
+        slider.addEventListener('change', () => {
+          pushed = false;
+          markFrameDirty(state.currentFrameIndex);
+          setDirty(true);
+        });
+
+        row.appendChild(head);
+        row.appendChild(slider);
+        list.appendChild(row);
+      }
+    }
+  }
+
+  for (const bone of bones) {
+    const row = list.querySelector(`.bone-row[data-bone-id="${CSS.escape ? CSS.escape(bone.id) : bone.id}"]`);
+    if (!row) continue;
+    const rad = bone.kind === 'spine'
+      ? (Number(pose.bend) || 0)
+      : bone.kind === 'head'
+        ? (Number(pose.lean) || 0)
+        : (Number(pose.joints?.[bone.id]) || 0);
+    const deg = Math.round((rad * 180) / Math.PI);
+    const slider = row.querySelector('input[type="range"]');
+    const valEl = row.querySelector('.bone-row-val');
+    if (slider && document.activeElement !== slider) slider.value = String(deg);
+    if (valEl) valEl.textContent = `${deg > 0 ? '+' : ''}${deg}°`;
+  }
+
+  if (dom['btn-clear-custom-bones']) {
+    dom['btn-clear-custom-bones'].disabled = !(Array.isArray(actor.bones) && actor.bones.length > 0);
+  }
 }
 
 function placeStickerOnActor(actorId, stickerName, custom = null) {
@@ -1789,7 +2289,8 @@ function duplicateSelectedActor() {
     seed: actor.seed + 7,
     scale: actor.scale,
     eyes: actor.eyes,
-    ops: actor.ops
+    ops: actor.ops,
+    bones: actor.bones
   });
   state.project.cast.push(copy);
   for (const frame of state.project.frames) {
@@ -2012,6 +2513,7 @@ function resetPose() {
   markFrameDirty(state.currentFrameIndex);
   renderCurrentFrame();
   syncPoseControls();
+  syncBoneControls();
   setDirty(true);
   toast('Pose reset');
 }
@@ -2036,6 +2538,7 @@ function applyQuickAct(actMeta) {
   renderCurrentFrame();
   syncTimelineUI();
   syncPoseControls();
+  syncBoneControls();
   setDirty(true);
   plop();
   toast(`${actMeta.label}: ${res.added} new, ${res.updated} updated`);
@@ -2336,6 +2839,7 @@ function deleteFrame() {
   renderCurrentFrame();
   syncTimelineUI();
   syncPoseControls();
+  syncBoneControls();
   syncFrameMotionControls();
   setDirty(true);
 }
@@ -2423,6 +2927,7 @@ function stopPlayback() {
   renderCurrentFrame();
   syncTimelineUI();
   syncPoseControls();
+  syncBoneControls();
   syncStageControls();
   syncFrameMotionControls();
   syncCaptionControls();
@@ -2874,6 +3379,7 @@ function syncAllUI() {
   syncRightPanelVisibility();
   syncActorListUI();
   syncPoseControls();
+  syncBoneControls();
   syncCaptionControls();
   syncStageControls();
   syncFrameMotionControls();
@@ -3173,22 +3679,42 @@ function syncTimelineUI() {
 // ============================================================================
 
 async function setMode(nextMode, { persist = true } = {}) {
-  if (nextMode !== 'play' && nextMode !== 'studio') return;
+  if (nextMode !== 'play' && nextMode !== 'studio' && nextMode !== 'pro') return;
+  const prevMode = state.mode;
   state.mode = nextMode;
   document.documentElement.dataset.mode = nextMode;
   document.body.dataset.mode = nextMode;
 
   const isPlay = nextMode === 'play';
+  const isPro = nextMode === 'pro';
   if (dom['mode-play']) {
     dom['mode-play'].classList.toggle('active', isPlay);
     dom['mode-play'].setAttribute('aria-selected', isPlay ? 'true' : 'false');
   }
   if (dom['mode-studio']) {
-    dom['mode-studio'].classList.toggle('active', !isPlay);
-    dom['mode-studio'].setAttribute('aria-selected', isPlay ? 'false' : 'true');
+    const active = nextMode === 'studio';
+    dom['mode-studio'].classList.toggle('active', active);
+    dom['mode-studio'].setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+  if (dom['mode-pro']) {
+    dom['mode-pro'].classList.toggle('active', isPro);
+    dom['mode-pro'].setAttribute('aria-selected', isPro ? 'true' : 'false');
   }
   if (dom['play-shell']) {
     dom['play-shell'].hidden = !isPlay;
+  }
+
+  state.activeBoneId = null;
+  state.hoverBoneId = null;
+  state.boneDraft = null;
+  state.cachedSkeleton = null;
+
+  if (isPro && prevMode !== 'pro') {
+    state.showBones = true;
+    if (dom['fine-pose-details']) dom['fine-pose-details'].open = true;
+    syncBoneToggleButton();
+  } else if (!isPro && state.tool === 'rig') {
+    setTool('pose');
   }
 
   if (persist) {
@@ -3236,7 +3762,7 @@ async function setMode(nextMode, { persist = true } = {}) {
   } else {
     state.playSandbox?.pause();
     requestAnimationFrame(() => {
-      if (state.mode !== 'studio') return;
+      if (!isStudioLike()) return;
       resizeStageViewport();
       renderCurrentFrame();
       syncAllUI();
@@ -3361,6 +3887,7 @@ function bindPoseSlider(id, key, fmt) {
     ensurePose(currentFrame(), actor.id)[key] = val;
     const valEl = dom[`${id}-val`];
     if (valEl) valEl.textContent = fmt(val);
+    if (key === 'bend' || key === 'lean') syncBoneControls();
     renderCurrentFrame();
   });
   input.addEventListener('change', () => {
@@ -3399,6 +3926,7 @@ function wireEvents() {
   // Mode switcher
   dom['mode-play']?.addEventListener('click', () => { setMode('play'); });
   dom['mode-studio']?.addEventListener('click', () => { setMode('studio'); });
+  dom['mode-pro']?.addEventListener('click', () => { setMode('pro'); });
 
   // Topbar menus
   dom['file-menu-btn']?.addEventListener('click', (e) => {
@@ -3475,6 +4003,7 @@ function wireEvents() {
 
   // Left tool rail
   dom['tool-pose']?.addEventListener('click', () => setTool('pose'));
+  dom['tool-rig']?.addEventListener('click', () => setTool('rig'));
   dom['tool-draw']?.addEventListener('click', () => setTool('draw'));
   dom['tool-pull']?.addEventListener('click', () => setTool('pull'));
   dom['tool-dent']?.addEventListener('click', () => setTool('dent'));
@@ -3482,6 +4011,12 @@ function wireEvents() {
   dom['tool-text']?.addEventListener('click', () => setTool('text'));
   dom['tool-library']?.addEventListener('click', openLibrary);
   dom['tool-behind']?.addEventListener('click', toggleBehindMode);
+
+  // Pro bone controls
+  dom['btn-show-bones']?.addEventListener('click', toggleShowBones);
+  dom['btn-reset-bones']?.addEventListener('click', () => resetBones());
+  dom['btn-add-bone-mode']?.addEventListener('click', () => setTool('rig'));
+  dom['btn-clear-custom-bones']?.addEventListener('click', () => clearCustomBones());
 
   // Floating draw action bar
   dom['btn-finish-clay']?.addEventListener('click', finishPendingClay);
@@ -4026,7 +4561,7 @@ function wireEvents() {
     if (activeMenu && !activeMenu.menuEl.hidden) {
       positionMenu(activeMenu.menuEl, activeMenu.btnEl, activeMenu.opts);
     }
-    if (state.mode !== 'studio') return;
+    if (!isStudioLike()) return;
     resizeStageViewport();
     renderCurrentFrame();
   };
@@ -4053,7 +4588,7 @@ function wireEvents() {
   if (typeof ResizeObserver === 'function' && dom['canvas-shell']) {
     const ro = new ResizeObserver(() => {
       state.overlayRect = null;
-      if (state.mode !== 'studio') return;
+      if (!isStudioLike()) return;
       resizeStageViewport();
       renderCurrentFrame();
     });
@@ -4192,6 +4727,10 @@ function onKeyDown(e) {
     togglePlay();
   } else if (lower === 'v') {
     setTool('pose');
+  } else if (lower === 'r' && state.mode === 'pro') {
+    setTool('rig');
+  } else if (lower === 'g' && state.mode === 'pro') {
+    toggleShowBones();
   } else if (lower === 'b') {
     setTool('draw');
   } else if (lower === 'l') {
@@ -4309,6 +4848,11 @@ function exposeDebugHandle() {
     reverseFilm,
     finishPendingClay,
     resetPose,
+    resetBones,
+    setJoint,
+    addBone,
+    removeBone,
+    getSkeleton,
     undo,
     redo,
     newProject: () => loadProject(createEmptyProject(), { resetHistory: true, markDirty: false }),
@@ -4345,11 +4889,11 @@ async function init() {
   let initialMode = initial.restored ? 'studio' : 'play';
   try {
     const urlMode = new URLSearchParams(location.search).get('mode');
-    if (urlMode === 'play' || urlMode === 'studio') {
+    if (urlMode === 'play' || urlMode === 'studio' || urlMode === 'pro') {
       initialMode = urlMode;
     } else {
       const savedMode = localStorage.getItem(MODE_KEY);
-      if (savedMode === 'play' || savedMode === 'studio') {
+      if (savedMode === 'play' || savedMode === 'studio' || savedMode === 'pro') {
         initialMode = savedMode;
       }
     }

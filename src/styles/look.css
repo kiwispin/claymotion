@@ -135,6 +135,60 @@
   box-shadow: inset 0 0 0 1px var(--pencil);
 }
 
+/* Pro Mode bones UI polish in Night and Paper themes */
+#btn-show-bones.on,
+#btn-show-bones[aria-pressed="true"] {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 1px var(--pencil);
+}
+
+[data-theme="light"] #btn-show-bones.on,
+[data-theme="light"] #btn-show-bones[aria-pressed="true"] {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 1px var(--pencil);
+}
+
+[data-theme="light"] .bone-row {
+  background: var(--bg3);
+  border-color: var(--border);
+}
+
+[data-theme="light"] .bone-row.active {
+  background: var(--pencil-soft);
+  border-color: var(--pencil);
+}
+
+[data-theme="light"] .bone-badge.spine,
+[data-theme="light"] .bone-badge.head,
+[data-theme="light"] .bone-badge[data-kind="spine"],
+[data-theme="light"] .bone-badge[data-kind="head"] {
+  background: #0284c7;
+}
+
+[data-theme="light"] .bone-badge.limb,
+[data-theme="light"] .bone-badge.pull,
+[data-theme="light"] .bone-badge.piece,
+[data-theme="light"] .bone-badge[data-kind="limb"],
+[data-theme="light"] .bone-badge[data-kind="pull"],
+[data-theme="light"] .bone-badge[data-kind="piece"] {
+  background: #ea580c;
+}
+
+[data-theme="light"] .bone-badge.custom,
+[data-theme="light"] .bone-badge.bone,
+[data-theme="light"] .bone-badge[data-kind="custom"],
+[data-theme="light"] .bone-badge[data-kind="bone"] {
+  background: #16a34a;
+}
+
+[data-theme="light"] .bone-del-btn:hover {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #B91C1C;
+}
+
 [data-theme="light"] #play-table {
   background: radial-gradient(ellipse 92% 84% at 50% 42%, #f7f0e4 0%, #f3e7d3 58%, #e6d7be 100%);
 }

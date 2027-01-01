@@ -287,6 +287,58 @@ export function drawCaptionsOnCanvas(ctx, captions, width, height, { selectedId 
   }
 }
 
+function jointsEqual(a, b) {
+  if (a === b) return true;
+  if (a) {
+    for (const k in a) {
+      if (!Object.prototype.hasOwnProperty.call(a, k)) continue;
+      const va = a[k] ?? 0;
+      const vb = b && Object.prototype.hasOwnProperty.call(b, k) ? (b[k] ?? 0) : 0;
+      if (va !== vb) return false;
+    }
+  }
+  if (b) {
+    for (const k in b) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) continue;
+      const vb = b[k] ?? 0;
+      const va = a && Object.prototype.hasOwnProperty.call(a, k) ? (a[k] ?? 0) : 0;
+      if (va !== vb) return false;
+    }
+  }
+  return true;
+}
+
+function copyJointsInto(target, src) {
+  for (const k in target) {
+    if (Object.prototype.hasOwnProperty.call(target, k)) {
+      delete target[k];
+    }
+  }
+  if (src) {
+    for (const k in src) {
+      if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+      const v = Number(src[k]);
+      if (Number.isFinite(v) && v !== 0) {
+        target[k] = v;
+      }
+    }
+  }
+  return target;
+}
+
+function cloneJoints(src) {
+  const out = {};
+  if (!src || typeof src !== 'object') return out;
+  for (const k in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+    const v = Number(src[k]);
+    if (Number.isFinite(v) && v !== 0) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export class ClayStageEngine {
   constructor({ webglCanvas, onionCanvas }) {
     this.webglCanvas = webglCanvas;
@@ -546,6 +598,10 @@ export class ClayStageEngine {
       }
     }
 
+    if (Array.isArray(actor.bones) && actor.bones.length && typeof d.setBones === 'function') {
+      d.setBones(actor.bones);
+    }
+
     d.group.position.set(0, 0, 0);
     const wrapper = new THREE.Group();
     wrapper.name = `actorWrapper:${actor.id}`;
@@ -561,6 +617,8 @@ export class ClayStageEngine {
       wrapper,
       _lastOpsRef: actor.ops,
       _lastOpsLen: Array.isArray(actor.ops) ? actor.ops.length : 0,
+      _lastBonesRef: actor.bones,
+      _lastBonesLen: Array.isArray(actor.bones) ? actor.bones.length : 0,
       _lastSeed: actor.seed,
       _lastEyes: actor.eyes !== false,
       _lastFlipped: false,
@@ -582,6 +640,7 @@ export class ClayStageEngine {
       _lastLookX: 0,
       _lastLookY: 0,
       _poseLook: [0, 0],
+      _lastJoints: {},
       _hasWrapperCache: false,
       _lastWx: 0,
       _lastWy: 0,
@@ -610,6 +669,7 @@ export class ClayStageEngine {
       seen.add(actor.id);
       const existing = this.actorEntries.get(actor.id);
       const opsLen = Array.isArray(actor.ops) ? actor.ops.length : 0;
+      const bonesLen = Array.isArray(actor.bones) ? actor.bones.length : 0;
       const actorEyes = actor.eyes !== false;
       // Fast path: avoid JSON.stringify(recipeSignature) when actor recipe fields are unchanged
       if (
@@ -617,6 +677,8 @@ export class ClayStageEngine {
         existing.actor === actor &&
         existing._lastOpsRef === actor.ops &&
         existing._lastOpsLen === opsLen &&
+        existing._lastBonesRef === actor.bones &&
+        existing._lastBonesLen === bonesLen &&
         existing._lastSeed === actor.seed &&
         existing._lastEyes === actorEyes
       ) {
@@ -627,6 +689,8 @@ export class ClayStageEngine {
         existing.actor = actor;
         existing._lastOpsRef = actor.ops;
         existing._lastOpsLen = opsLen;
+        existing._lastBonesRef = actor.bones;
+        existing._lastBonesLen = bonesLen;
         existing._lastSeed = actor.seed;
         existing._lastEyes = actorEyes;
         continue;
@@ -697,6 +761,7 @@ export class ClayStageEngine {
     const mouth = p.mouth ?? 'smile';
     const lookX = Array.isArray(p.look) ? (p.look[0] ?? 0) : 0;
     const lookY = Array.isArray(p.look) ? (p.look[1] ?? 0) : 0;
+    const joints = p.joints && typeof p.joints === 'object' ? p.joints : null;
 
     let changed = false;
 
@@ -717,7 +782,8 @@ export class ClayStageEngine {
       entry._lastShut !== shut ||
       entry._lastMouth !== mouth ||
       entry._lastLookX !== lookX ||
-      entry._lastLookY !== lookY;
+      entry._lastLookY !== lookY ||
+      !jointsEqual(entry._lastJoints, joints);
 
     if (poseChanged) {
       const ps = this._poseScratch;
@@ -742,6 +808,9 @@ export class ClayStageEngine {
       entry._poseLook[0] = lookX;
       entry._poseLook[1] = lookY;
       ps.look = entry._poseLook;
+      // Shallow copy per-entry joints so pose.joints is never mutated or aliased across actors
+      copyJointsInto(entry._lastJoints, joints);
+      ps.joints = cloneJoints(entry._lastJoints);
       d.pose(ps);
       d.group.position.set(0, 0, 0);
 
@@ -952,7 +1021,8 @@ export class ClayStageEngine {
         entry,
         pose: {
           ...curPose,
-          look: Array.isArray(curPose.look) ? [curPose.look[0], curPose.look[1]] : [0, 0]
+          look: Array.isArray(curPose.look) ? [curPose.look[0], curPose.look[1]] : [0, 0],
+          joints: cloneJoints(curPose.joints)
         },
         px: pos.x, py: pos.y, pz: pos.z,
         sx: sc.x, sy: sc.y, sz: sc.z,
@@ -988,7 +1058,7 @@ export class ClayStageEngine {
     this.renderer.setClearColor(savedClearColor, savedClearAlpha);
     this.renderer.shadowMap.autoUpdate = savedShadowAuto;
     for (const st of savedStates) {
-      st.entry.doodle.pose({ ...st.pose, x: 0, y: 0 });
+      st.entry.doodle.pose({ ...st.pose, x: 0, y: 0, joints: cloneJoints(st.pose.joints) });
       st.entry.doodle.group.position.set(0, 0, 0);
       st.entry.wrapper.position.set(st.px, st.py, st.pz);
       st.entry.wrapper.scale.set(st.sx, st.sy, st.sz);
@@ -1381,6 +1451,103 @@ export class ClayStageEngine {
     const lx = (wx - entry.wrapper.position.x) / sx;
     const ly = (wy - entry.wrapper.position.y) / sy + (entry.doodle.foot ?? 0);
     return [lx, ly];
+  }
+
+  clientToActorBoneLocal(actorId, clientX, clientY, cachedRect = null) {
+    const entry = this.actorEntries.get(actorId);
+    if (!entry) return [0, 0];
+    this.camera.updateMatrixWorld();
+    entry.wrapper.updateMatrixWorld(true);
+    const d = entry.doodle;
+    const hull = d.hull || entry.wrapper;
+    const { x, y } = this._clientToNdc(clientX, clientY, cachedRect);
+    this._vec2.set(x, y);
+    this.raycaster.setFromCamera(this._vec2, this.camera);
+
+    // Intersect the actor hull's local Z=0 plane so wrapper pos, scale/flipX, turn, and lean are all respected.
+    this._vec3B.set(0, 0, 1).transformDirection(hull.matrixWorld);
+    this._vec3A.set(0, 0, 0).applyMatrix4(hull.matrixWorld);
+    if (Math.abs(this._vec3B.z) < 0.15) {
+      this._vec3B.set(0, 0, 1);
+      this._plane.set(this._vec3B, -entry.wrapper.position.z);
+    } else {
+      this._plane.setFromNormalAndCoplanarPoint(this._vec3B, this._vec3A);
+    }
+    const ok = this.raycaster.ray.intersectPlane(this._plane, this._vec3A);
+    if (!ok) return [0, 0];
+
+    hull.worldToLocal(this._vec3A);
+    const pose = d.current();
+    const s = Math.max(0.2, pose?.squash ?? 1);
+    const w = 1 / Math.sqrt(s);
+    const k = pose?.bend ?? 0;
+    let ux = this._vec3A.x;
+    let uy = this._vec3A.y;
+
+    // Undo spine bend arc when posed with non-zero bend so drawn bones land under the pointer
+    if (Math.abs(k) > 1e-4) {
+      const H = (d.height || 1) * s || 1;
+      const r = H / k;
+      const sign = k > 0 ? 1 : -1;
+      const dx = r - ux;
+      const dy = uy;
+      const a = Math.atan2(dy * sign, dx * sign);
+      const rMinusU = Math.hypot(dx, dy) * sign;
+      ux = r - rMinusU;
+      uy = r * a;
+    }
+
+    const lx = ux / w;
+    const ly = uy / s + (d.foot ?? 0);
+    return [lx, ly];
+  }
+
+  projectActorSkeleton(actorId, cachedRect = null) {
+    const entry = this.actorEntries.get(actorId);
+    if (!entry || !entry.wrapper.visible || typeof entry.doodle?.getSkeleton !== 'function') {
+      return null;
+    }
+    const rawBones = entry.doodle.getSkeleton();
+    if (!Array.isArray(rawBones) || !rawBones.length) {
+      return { actorId, flipX: Boolean(entry._lastFlipped), bones: [] };
+    }
+
+    const cssW = (cachedRect && cachedRect.width) || this.webglCanvas.clientWidth || this.cssWidth || 960;
+    const cssH = (cachedRect && cachedRect.height) || this.webglCanvas.clientHeight || this.cssHeight || 540;
+    this.camera.updateMatrixWorld();
+    entry.wrapper.updateMatrixWorld(true);
+    const mWorld = (entry.doodle.hull || entry.wrapper).matrixWorld;
+    const cam = this.camera;
+    const p0 = this._vec3A;
+    const p1 = this._vec3B;
+    const bones = new Array(rawBones.length);
+
+    for (let i = 0; i < rawBones.length; i++) {
+      const b = rawBones[i];
+      const r = b.root;
+      const t = b.tip;
+      p0.set(r[0] ?? 0, r[1] ?? 0, r[2] ?? 0).applyMatrix4(mWorld).project(cam);
+      p1.set(t[0] ?? 0, t[1] ?? 0, t[2] ?? 0).applyMatrix4(mWorld).project(cam);
+      bones[i] = {
+        id: b.id,
+        name: b.name,
+        kind: b.kind,
+        boneId: b.boneId ?? null,
+        removable: Boolean(b.removable),
+        angle: Number(b.angle) || 0,
+        restAngle: Number(b.restAngle) || 0,
+        x0: ((p0.x + 1) * 0.5) * cssW,
+        y0: ((1 - p0.y) * 0.5) * cssH,
+        x1: ((p1.x + 1) * 0.5) * cssW,
+        y1: ((1 - p1.y) * 0.5) * cssH
+      };
+    }
+
+    return {
+      actorId,
+      flipX: Boolean(entry._lastFlipped),
+      bones
+    };
   }
 
   clientToBehindPixel(clientX, clientY, cachedRect = null) {

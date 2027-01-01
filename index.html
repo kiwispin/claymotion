@@ -21,9 +21,10 @@
       }
       const modeParam = new URLSearchParams(location.search).get('mode');
       const savedMode = localStorage.getItem('claymotion_mode');
-      const bootMode = (modeParam === 'play' || modeParam === 'studio')
+      const isValidMode = (m) => m === 'play' || m === 'studio' || m === 'pro';
+      const bootMode = isValidMode(modeParam)
         ? modeParam
-        : (savedMode === 'play' || savedMode === 'studio' ? savedMode : null);
+        : (isValidMode(savedMode) ? savedMode : null);
       if (bootMode) {
         document.documentElement.setAttribute('data-mode', bootMode);
       }
@@ -42,6 +43,7 @@
         <div id="mode-switcher" class="mode-switcher" role="tablist" aria-label="Workspace mode">
           <button id="mode-play" type="button" class="mode-btn" role="tab" aria-selected="false">Play</button>
           <button id="mode-studio" type="button" class="mode-btn active" role="tab" aria-selected="true">Studio</button>
+          <button id="mode-pro" type="button" class="mode-btn" role="tab" aria-selected="false">Pro</button>
         </div>
 
         <div class="menu-anchor studio-only">
@@ -286,6 +288,15 @@
           <span>Pose</span>
         </button>
 
+        <button id="tool-rig" type="button" class="tool-btn pro-only" title="Add &amp; edit clay bones (R)" aria-label="Rig bones tool" aria-pressed="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="18" r="2.6"/>
+            <circle cx="18" cy="6" r="2.6"/>
+            <path d="M7.8 16.2L8.5 12.1L16.2 7.8L11.9 15.5Z"/>
+          </svg>
+          <span>Rig</span>
+        </button>
+
         <button id="tool-draw" type="button" class="tool-btn" title="Draw clay puppet (B)" aria-label="Draw tool">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 19l7-7 3 3-7 7-3-3z"/>
@@ -370,6 +381,14 @@
               <button id="zoom-in" type="button" class="zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
               <button id="zoom-fit" type="button" class="zoom-btn zoom-text-btn" title="Fit stage to window">Fit</button>
               <span class="zoom-divider" aria-hidden="true"></span>
+              <button id="btn-show-bones" type="button" class="zoom-btn zoom-text-btn pro-only on" title="Show or hide clay bones (G)" aria-pressed="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="18" r="2.6"/>
+                  <circle cx="18" cy="6" r="2.6"/>
+                  <path d="M7.8 16.2L8.5 12.1L16.2 7.8L11.9 15.5Z"/>
+                </svg>
+                <span>Bones</span>
+              </button>
               <button id="panels-toggle" type="button" class="zoom-btn zoom-text-btn" title="Hide side panel and strip (Tab)">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2"/>
@@ -637,6 +656,19 @@
               <button id="btn-dup-actor" type="button" class="panel-btn">Duplicate</button>
             </div>
             <button id="btn-del-actor" type="button" class="panel-btn danger">Delete puppet</button>
+          </section>
+
+          <section id="sec-bones" class="panel-section pro-only">
+            <div class="panel-label-row">
+              <h2 class="panel-label">Bones &amp; joints</h2>
+              <button id="btn-reset-bones" type="button" class="action-pill" title="Reset all bone angles to rest">Reset</button>
+            </div>
+            <p class="panel-hint">Drag bone tips on the stage to bend limbs, or use <strong>Rig (R)</strong> to draw a new bone on your puppet.</p>
+            <div id="bone-list" class="bone-list" aria-label="Puppet bones"></div>
+            <div class="action-grid">
+              <button id="btn-add-bone-mode" type="button" class="panel-btn">+ Draw bone</button>
+              <button id="btn-clear-custom-bones" type="button" class="panel-btn">Clear custom</button>
+            </div>
           </section>
 
           <section id="sec-pose-empty" class="panel-section" hidden>
@@ -970,7 +1002,7 @@
         <h3>Play Mode</h3>
         <div class="help-grid">
           <div class="help-col">
-            <div class="shortcut-row"><span>Switch workspace</span><kbd>Play | Studio</kbd></div>
+            <div class="shortcut-row"><span>Switch workspace</span><kbd>Play | Studio | Pro</kbd></div>
             <div class="shortcut-row"><span>Make clay come alive</span><span>Draw closed shape</span></div>
             <div class="shortcut-row"><span>Poke or sculpt</span><span>Press clay / drag limb</span></div>
           </div>
@@ -978,6 +1010,19 @@
             <div class="shortcut-row"><span>Pick clay colour</span><kbd>1 – 8</kbd></div>
             <div class="shortcut-row"><span>Line thickness</span><kbd>[ / ]</kbd></div>
             <div class="shortcut-row"><span>Film your creatures</span><kbd>Animate in Studio →</kbd></div>
+          </div>
+        </div>
+      </div>
+      <div class="help-section">
+        <h3>Pro Mode &amp; Clay Bones</h3>
+        <div class="help-grid">
+          <div class="help-col">
+            <div class="shortcut-row"><span>Bend a limb or tail</span><span>Drag bone tip</span></div>
+            <div class="shortcut-row"><span>Draw a new bone</span><kbd>R</kbd></div>
+          </div>
+          <div class="help-col">
+            <div class="shortcut-row"><span>Show / hide bones</span><kbd>G</kbd></div>
+            <div class="shortcut-row"><span>Fine joint sliders</span><span>Bones &amp; joints panel</span></div>
           </div>
         </div>
       </div>
@@ -1017,6 +1062,7 @@
       </div>
       <p class="modal-body">Everything stays 100% offline in your browser. Here is what students and teachers can do:</p>
       <ul class="whats-new-list">
+        <li><strong>Pro Mode &amp; clay bones</strong> — Switch to <strong>Pro</strong> to bend tails, legs, and limbs by dragging bone tips right on the stage. Use <strong>Rig (R)</strong> to draw new bones and press <strong>G</strong> to show or hide them.</li>
         <li><strong>Play &amp; Studio modes</strong> — Sketch a clay creature on the warm tabletop, poke or pull limbs, then send it straight into Studio to animate.</li>
         <li><strong>Flip, recolour &amp; mirror acts</strong> — Mirror a puppet left/right, recolour clay in one click, and flip quick-act moves to face either way.</li>
         <li><strong>Props &amp; speech bubbles</strong> — Grab multi-colour 3D clay props from the Library (Ball, Tree, House, Car, Cake, Cloud, Sun, Heart) and add draggable dialogue bubbles with the <strong>Text (T)</strong> tool.</li>

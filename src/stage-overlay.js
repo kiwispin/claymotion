@@ -338,6 +338,229 @@ function drawMotionPath(ctx, motionPath) {
   ctx.restore();
 }
 
+const BONE_COLORS = {
+  spine: '#38bdf8',
+  head: '#38bdf8',
+  pull: '#fb923c',
+  piece: '#fb923c',
+  bone: '#22c55e'
+};
+
+const BONE_HIT_RADIUS = 20;
+
+function bonePriority(kind) {
+  return kind === 'bone' || kind === 'pull' || kind === 'piece' ? 2 : 1;
+}
+
+export function hitTestBone(sx, sy, skeleton) {
+  const bones = skeleton?.bones;
+  if (!Array.isArray(bones) || !bones.length) return null;
+  let best = null;
+  let bestPrio = -1;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < bones.length; i++) {
+    const b = bones[i];
+    if (!b || !Number.isFinite(b.x1) || !Number.isFinite(b.y1)) continue;
+    const dist = Math.hypot(sx - b.x1, sy - b.y1);
+    if (dist > BONE_HIT_RADIUS) continue;
+    const prio = bonePriority(b.kind);
+    if (prio > bestPrio || (prio === bestPrio && dist < bestDist)) {
+      bestPrio = prio;
+      bestDist = dist;
+      best = b;
+    }
+  }
+  return best;
+}
+
+function formatBoneAngleDeg(rad) {
+  const deg = Math.round(((Number(rad) || 0) * 180) / Math.PI);
+  if (deg === 0) return '0°';
+  return deg > 0 ? `+${deg}°` : `${deg}°`;
+}
+
+function clampPillPos(x, y, cssW, cssH, padX = 48, padY = 18) {
+  return [
+    Math.max(padX, Math.min(Math.max(padX, cssW - padX), x)),
+    Math.max(padY, Math.min(Math.max(padY, cssH - padY), y))
+  ];
+}
+
+function drawBoneShape(ctx, b, isActive, isHover) {
+  const { x0, y0, x1, y1, kind } = b;
+  const color = BONE_COLORS[kind] || BONE_COLORS.bone;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Tapered StickMotion-style bone polygon (flat strokes/fills, no shadowBlur)
+  if (len >= 4) {
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const shoulder = Math.min(len * 0.28, 12);
+    const halfW = Math.max(3.5, Math.min(isActive || isHover ? 7.5 : 6.2, len * 0.12));
+    const sx = x0 + ux * shoulder;
+    const sy = y0 + uy * shoulder;
+
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(sx + nx * halfW, sy + ny * halfW);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(sx - nx * halfW, sy - ny * halfW);
+    ctx.closePath();
+
+    // Dark outer halo for contrast on both Night and Paper sets
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
+    ctx.lineWidth = isActive || isHover ? 4.2 : 3.2;
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.globalAlpha = isActive ? 0.96 : isHover ? 0.9 : 0.72;
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = isActive || isHover ? '#ffffff' : 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = isActive ? 1.8 : 1.25;
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // Root pivot ring (r = 4.5px)
+  ctx.beginPath();
+  ctx.arc(x0, y0, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x0, y0, 2, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+
+  // Draggable tip joint knob (r = 7.5px, 9px when hovered/active)
+  const tipR = isActive || isHover ? 9 : 7.5;
+  ctx.beginPath();
+  ctx.arc(x1, y1, tipR + 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x1, y1, tipR, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = isActive ? 2.6 : 2.1;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x1, y1, isActive || isHover ? 2.6 : 2.1, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, cssW, cssH) {
+  const bones = skeleton?.bones;
+  if (!Array.isArray(bones) || !bones.length) return;
+
+  // Draw spine/head under limb/custom bones, and draw hovered/active bone last on top
+  const ordered = [];
+  let activeBone = null;
+  let hoverBone = null;
+  for (let i = 0; i < bones.length; i++) {
+    const b = bones[i];
+    if (!b) continue;
+    if (b.id === activeBoneId) {
+      activeBone = b;
+      continue;
+    }
+    if (b.id === hoverBoneId) {
+      hoverBone = b;
+      continue;
+    }
+    ordered.push(b);
+  }
+  ordered.sort((a, b) => bonePriority(a.kind) - bonePriority(b.kind));
+  if (hoverBone) ordered.push(hoverBone);
+  if (activeBone) ordered.push(activeBone);
+
+  for (let i = 0; i < ordered.length; i++) {
+    const b = ordered[i];
+    drawBoneShape(ctx, b, b.id === activeBoneId, b.id === hoverBoneId);
+  }
+
+  if (activeBone) {
+    const label = `${activeBone.name || 'Bone'}  ${formatBoneAngleDeg(activeBone.angle)}`;
+    const [px, py] = clampPillPos(activeBone.x1, activeBone.y1 - 26, cssW, cssH, 54, 18);
+    drawPill(ctx, label, px, py, 'rgba(15, 23, 42, 0.9)', '#ffffff');
+  } else if (hoverBone) {
+    const label = hoverBone.name || 'Bone';
+    const [px, py] = clampPillPos(hoverBone.x1, hoverBone.y1 - 24, cssW, cssH, 42, 18);
+    drawPill(ctx, label, px, py, 'rgba(15, 23, 42, 0.86)', '#ffffff');
+  }
+}
+
+function drawBoneDraft(ctx, draft, cssW, cssH) {
+  if (!draft) return;
+  const { x0, y0, x1, y1 } = draft;
+  if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
+  const color = BONE_COLORS.bone;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Root pivot ring
+  ctx.beginPath();
+  ctx.arc(x0, y0, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Tip dot
+  ctx.beginPath();
+  ctx.arc(x1, y1, 6.5, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const [px, py] = clampPillPos(x1, y1 - 24, cssW, cssH, 48, 18);
+  drawPill(ctx, 'New bone', px, py, 'rgba(15, 23, 42, 0.88)', '#ffffff');
+  ctx.restore();
+}
+
 export class StageOverlay {
   constructor(canvas) {
     this.canvas = canvas;
@@ -355,6 +578,10 @@ export class StageOverlay {
       this.canvas.width = Math.round(this.cssWidth * this.dpr);
       this.canvas.height = Math.round(this.cssHeight * this.dpr);
     }
+  }
+
+  hitTestBone(sx, sy, skeleton) {
+    return hitTestBone(sx, sy, skeleton);
   }
 
   hitTestHandle(sx, sy, bounds) {
@@ -406,6 +633,11 @@ export class StageOverlay {
     motionPath = null,
     captions = null,
     selectedCaptionId = null,
+    skeleton = null,
+    showBones = false,
+    activeBoneId = null,
+    hoverBoneId = null,
+    boneDraft = null,
     tool = 'pose',
     playing = false,
     statusPill = null,
@@ -540,6 +772,14 @@ export class StageOverlay {
           drawPill(ctx, label, tipX, tipY, 'rgba(20, 23, 30, 0.88)', '#ffffff');
         }
       }
+    }
+
+    if (showBones && skeleton?.bones?.length && !playing) {
+      drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, this.cssWidth, this.cssHeight);
+    }
+
+    if (boneDraft && !playing) {
+      drawBoneDraft(ctx, boneDraft, this.cssWidth, this.cssHeight);
     }
 
     if (statusPill) {

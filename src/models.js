@@ -91,7 +91,8 @@ export const DEFAULT_POSE = Object.freeze({
   eyes: 1,
   swell: 1,
   flipX: false,
-  parentId: null
+  parentId: null,
+  joints: Object.freeze({})
 });
 
 export const STARTER_CAT_SKETCH = [
@@ -104,6 +105,43 @@ export const STARTER_CAT_SKETCH = [
 let uidCounter = 1;
 export function makeId(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${(uidCounter++).toString(36)}`;
+}
+
+export function sanitizeJoints(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim();
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const n = Number(v);
+    if (!Number.isFinite(n)) continue;
+    out[key] = Math.max(-2.6, Math.min(2.6, n));
+  }
+  return out;
+}
+
+export function cloneBone(bone) {
+  if (!bone || typeof bone !== 'object') return null;
+  if (!Array.isArray(bone.root) || bone.root.length < 2) return null;
+  if (!Array.isArray(bone.tip) || bone.tip.length < 2) return null;
+  const rx = Number(bone.root[0]);
+  const ry = Number(bone.root[1]);
+  const tx = Number(bone.tip[0]);
+  const ty = Number(bone.tip[1]);
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+    return null;
+  }
+  const id = typeof bone.id === 'string' && bone.id.trim()
+    ? bone.id.trim().slice(0, 48)
+    : makeId('bone');
+  const name = String(bone.name || 'Bone').trim().slice(0, 32) || 'Bone';
+  return {
+    id,
+    name,
+    root: [round3(rx), round3(ry)],
+    tip: [round3(tx), round3(ty)],
+    radius: clampNum(bone.radius, 0.08, 1.2, 0.28)
+  };
 }
 
 export function createDefaultPose(overrides = {}) {
@@ -132,7 +170,8 @@ export function createDefaultPose(overrides = {}) {
     flipX: Boolean(overrides.flipX),
     parentId: typeof overrides.parentId === 'string' && overrides.parentId.trim()
       ? overrides.parentId.trim()
-      : null
+      : null,
+    joints: sanitizeJoints(overrides.joints)
   };
 }
 
@@ -150,14 +189,25 @@ function round3(n) {
   return Math.round(n * 1000) / 1000;
 }
 
-export function createActor({ id = makeId('actor'), name = 'Clay Puppet', seed = 17, scale = 1, eyes = true, ops = [] } = {}) {
+export function createActor({ id = makeId('actor'), name = 'Clay Puppet', seed = 17, scale = 1, eyes = true, ops = [], bones = [] } = {}) {
+  const safeBones = [];
+  if (Array.isArray(bones)) {
+    const seen = new Set();
+    for (const raw of bones) {
+      const b = cloneBone(raw);
+      if (!b || seen.has(b.id)) continue;
+      seen.add(b.id);
+      safeBones.push(b);
+    }
+  }
   return {
     id,
     name: String(name || 'Clay Puppet').slice(0, 48),
     seed: Number.isFinite(Number(seed)) ? Math.round(Number(seed)) : 17,
     scale: clampNum(scale, 0.2, 3, 1),
     eyes: eyes !== false,
-    ops: Array.isArray(ops) ? ops.map(cloneOp).filter(Boolean) : []
+    ops: Array.isArray(ops) ? ops.map(cloneOp).filter(Boolean) : [],
+    bones: safeBones
   };
 }
 
@@ -332,6 +382,12 @@ export function sketchToActorOps(sketchLines, { color = 'tomato', colors = null,
   }));
 }
 
+export const STARTER_CAT_BONES = Object.freeze([
+  Object.freeze({ id: 'tail', name: 'Tail', root: [0.25, 0.54], tip: [0.54, 0.9], radius: 0.28 }),
+  Object.freeze({ id: 'leg-l', name: 'Left leg', root: [-0.435, 0.31], tip: [-0.448, 0.04], radius: 0.2 }),
+  Object.freeze({ id: 'leg-r', name: 'Right leg', root: [0.048, 0.31], tip: [0.042, 0.04], radius: 0.2 })
+]);
+
 export function createStarterProject() {
   const cat = createActor({
     id: 'actor-cat',
@@ -339,7 +395,8 @@ export function createStarterProject() {
     seed: 46,
     scale: 1,
     eyes: true,
-    ops: sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', x: 0, height: 1.4 })
+    ops: sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', x: 0, height: 1.4 }),
+    bones: STARTER_CAT_BONES.map((b) => ({ ...b, root: [...b.root], tip: [...b.tip] }))
   });
   const frame1 = createFrame({
     id: 'frame-1',
@@ -372,7 +429,8 @@ export function recipeSignature(actor) {
   return JSON.stringify({
     seed: actor.seed,
     eyes: actor.eyes !== false,
-    ops: actor.ops || []
+    ops: actor.ops || [],
+    bones: actor.bones || []
   });
 }
 
@@ -410,6 +468,21 @@ export function interpolatePose(frames, frameIndex, nextIndex, rawT, actorId) {
     y = lerp(p1.y, p2.y, t);
   }
 
+  const joints = {};
+  const j1 = p1.joints && typeof p1.joints === 'object' ? p1.joints : null;
+  const j2 = p2.joints && typeof p2.joints === 'object' ? p2.joints : null;
+  if (j1 || j2) {
+    const keys = new Set([
+      ...(j1 ? Object.keys(j1) : []),
+      ...(j2 ? Object.keys(j2) : [])
+    ]);
+    for (const k of keys) {
+      const a = Number.isFinite(Number(j1?.[k])) ? Number(j1[k]) : 0;
+      const b = Number.isFinite(Number(j2?.[k])) ? Number(j2[k]) : 0;
+      joints[k] = lerp(a, b, t);
+    }
+  }
+
   return createDefaultPose({
     visible: p1.visible && p2.visible ? true : (t < 0.5 ? p1.visible : p2.visible),
     x,
@@ -433,7 +506,8 @@ export function interpolatePose(frames, frameIndex, nextIndex, rawT, actorId) {
     eyes: lerp(p1.eyes ?? 1, p2.eyes ?? 1, t),
     swell: lerp(p1.swell ?? 1, p2.swell ?? 1, t),
     flipX: t < 0.5 ? Boolean(p1.flipX) : Boolean(p2.flipX),
-    parentId: t < 0.5 ? (p1.parentId ?? null) : (p2.parentId ?? null)
+    parentId: t < 0.5 ? (p1.parentId ?? null) : (p2.parentId ?? null),
+    joints
   });
 }
 

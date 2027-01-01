@@ -150,7 +150,7 @@ textarea:focus-visible,
   color: var(--text);
 }
 
-/* Workspace Mode Switcher (Play | Studio) */
+/* Workspace Mode Switcher (Play | Studio | Pro) */
 .mode-switcher {
   display: inline-flex;
   align-items: center;
@@ -206,6 +206,15 @@ body[data-mode="play"] #bottom-container {
 }
 
 :root:not([data-mode="play"]) body:not([data-mode="play"]) .play-only {
+  display: none !important;
+}
+
+:root:not([data-mode="pro"]) body:not([data-mode="pro"]) .pro-only {
+  display: none !important;
+}
+
+:root[data-mode="play"] .pro-only,
+body[data-mode="play"] .pro-only {
   display: none !important;
 }
 
@@ -1234,6 +1243,19 @@ body[data-mode="play"] #bottom-container {
   font-size: 12px;
 }
 
+#btn-show-bones.on,
+#btn-show-bones[aria-pressed="true"] {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+  box-shadow: inset 0 0 0 1px var(--pencil);
+}
+
+#btn-show-bones.on:hover,
+#btn-show-bones[aria-pressed="true"]:hover {
+  background: var(--pencil-soft);
+  color: var(--pencil);
+}
+
 .zoom-label {
   min-width: 42px;
   text-align: center;
@@ -1835,6 +1857,134 @@ textarea {
   flex-direction: column;
   gap: 5px;
   background: var(--bg2);
+}
+
+/* Pro Mode Bone Rigging Panel */
+.bone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bone-list:empty {
+  display: none;
+}
+
+.bone-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg3);
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.bone-row:hover {
+  border-color: var(--border2);
+}
+
+.bone-row.active {
+  background: var(--pencil-soft);
+  border-color: var(--pencil);
+}
+
+.bone-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bone-row-name,
+.bone-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bone-badge {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+  background: #38bdf8;
+}
+
+.bone-badge.spine,
+.bone-badge.head,
+.bone-badge[data-kind="spine"],
+.bone-badge[data-kind="head"] {
+  background: #38bdf8;
+}
+
+.bone-badge.limb,
+.bone-badge.pull,
+.bone-badge.piece,
+.bone-badge[data-kind="limb"],
+.bone-badge[data-kind="pull"],
+.bone-badge[data-kind="piece"] {
+  background: #fb923c;
+}
+
+.bone-badge.custom,
+.bone-badge.bone,
+.bone-badge[data-kind="custom"],
+.bone-badge[data-kind="bone"] {
+  background: #22c55e;
+}
+
+.bone-row-slider,
+.bone-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bone-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bone-angle,
+.bone-row .prop-value {
+  min-width: 34px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pencil);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.bone-del-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.bone-del-btn:hover {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #FCA5A5;
 }
 
 .caption-editor {
@@ -2845,6 +2995,10 @@ body[data-mode="play"].panels-hidden #app {
     gap: 2px;
   }
 
+  .tool-separator {
+    margin: 2px 0;
+  }
+
   .tool-btn svg {
     width: 17px;
     height: 17px;
@@ -2893,15 +3047,23 @@ body[data-mode="play"].panels-hidden #app {
     gap: 4px;
   }
 
+  .brand {
+    margin-right: 2px;
+  }
+
   .brand-name,
   #save-indicator {
     display: none;
   }
 
+  .mode-btn {
+    padding: 0 10px;
+  }
+
   #project-name {
-    width: 120px;
-    flex-basis: 120px;
-    min-width: 72px;
+    width: 112px;
+    flex-basis: 112px;
+    min-width: 64px;
   }
 
   .tool-btn {
@@ -2948,13 +3110,13 @@ body[data-mode="play"].panels-hidden #app {
   }
 
   #project-name {
-    width: 92px;
-    flex-basis: 92px;
-    min-width: 60px;
+    width: 96px;
+    flex-basis: 96px;
+    min-width: 52px;
   }
 
   .mode-btn {
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 12px;
   }
 
@@ -2996,12 +3158,22 @@ body[data-mode="play"].panels-hidden #app {
 }
 
 @media (max-width: 620px) {
+  .brand {
+    margin-right: 0;
+  }
+
+  .mode-btn {
+    padding: 0 7px;
+  }
+
   #project-name {
     display: none;
   }
 
   #file-menu-btn > span,
-  #export-menu-btn > span {
+  #export-menu-btn > span,
+  #btn-show-bones > span,
+  #panels-toggle > span {
     display: none;
   }
 

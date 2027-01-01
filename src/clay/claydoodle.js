@@ -453,14 +453,15 @@ function bentBox(b, { swell, squash: s, foot, height, bend: k, twist, ripple, ph
 // ---------------------------------------------------------------------------------------------------------------
 // 8. The creature.
 
-export const REST = { squash: 1, bend: 0, twist: 0, lean: 0, turn: 0, x: 0, y: 0, sway: 0, swell: 1, eyes: 1, look: [0, 0], shut: 0, mouth: 'smile', step: 0, lift: 0, ripple: 0, phase: 0 };
+export const REST = { squash: 1, bend: 0, twist: 0, lean: 0, turn: 0, x: 0, y: 0, sway: 0, swell: 1, eyes: 1, look: [0, 0], shut: 0, mouth: 'smile', step: 0, lift: 0, ripple: 0, phase: 0, joints: {} };
 
 // gpu: bend in the vertex shader. position and normal of a mesh then hold what was last baked, not what is drawn;
 // d.bake() bends them as the shader does for anything that reads them, and picking and model export call it themselves.
 export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu = false } = {}) {
   const group = new THREE.Group(), hull = new THREE.Group(); group.add(hull);
-  const d = { group, hull, pieces: [], eyes: [], mouths: {}, marks: [], pulls: [], stuck: [], done: [], origin: null, foot: 0, height: 1, width: 1, seed, coat: 0xd9472f, gpu };
+  const d = { group, hull, pieces: [], eyes: [], mouths: {}, marks: [], pulls: [], bones: [], stuck: [], done: [], origin: null, foot: 0, height: 1, width: 1, seed, coat: 0xd9472f, gpu };
   let body = null;
+  const _bendOut = new Float64Array(6);
 
   // What every piece of this creature bends by, shared by all its materials, and set once a pose.
   const shared = { uBendA: { value: new THREE.Vector4(1, 1, 0, 1) }, uBendB: { value: new THREE.Vector4() }, uBendC: { value: new THREE.Vector4() } };
@@ -511,8 +512,67 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     if (piece.mesh) { hull.remove(piece.mesh); piece.mesh.geometry.dispose(); piece.mesh.material.dispose(); }
     const g = mesh.geometry; g.computeBoundingBox();
     Object.assign(piece, { mesh, base: g.attributes.position.array.slice(), baseN: g.attributes.normal.array.slice(), low: g.boundingBox.min.y });
-    mesh.userData.piece = piece; mesh.raycast = raycast; hull.add(mesh); if (piece === body) loosen(); remark(piece);
+    mesh.userData.piece = piece; mesh.raycast = raycast; hull.add(mesh); if (piece === body) { loosen(); computeBoneWeights(); } remark(piece);
     if (gpu) wire(mesh, piece === body && Boolean(body.swing));
+  };
+
+  // Precompute smooth capsule weights on the body for custom bones so each joint bends organically without tearing.
+  const computeBoneWeights = () => {
+    if (!body) return;
+    if (!d.bones.length) { body.boneWeights = null; return; }
+    const base = body.base, n = base.length / 3, ease = THREE.MathUtils.smoothstep;
+    body.boneWeights = d.bones.map((b) => {
+      const [rx, ry] = b.root, [tx, ty] = b.tip, dx = tx - rx, dy = ty - ry;
+      const len2 = dx * dx + dy * dy || 1e-6, r = b.radius;
+      const rIn = r * 0.55, rOut = r * 1.15;
+      const w = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = base[i * 3], y = base[i * 3 + 1];
+        const rawT = ((x - rx) * dx + (y - ry) * dy) / len2;
+        if (rawT <= 0) continue;
+        const t = rawT < 1 ? rawT : 1;
+        const ex = x - (rx + dx * t), ey = y - (ry + dy * t);
+        const dist = sqrt(ex * ex + ey * ey);
+        if (dist >= rOut) continue;
+        const along = ease(rawT, 0, 0.45);
+        const radial = 1 - ease(dist, rIn, rOut);
+        const val = along * radial;
+        if (val > 1e-4) w[i] = val;
+      }
+      return w;
+    });
+  };
+
+  d.setBones = (bones = []) => {
+    const next = [];
+    const seen = new Set();
+    if (Array.isArray(bones)) {
+      for (const b of bones) {
+        if (!b || !Array.isArray(b.root) || b.root.length < 2 || !Array.isArray(b.tip) || b.tip.length < 2) continue;
+        const rx = Number(b.root[0]), ry = Number(b.root[1]), tx = Number(b.tip[0]), ty = Number(b.tip[1]);
+        if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        const id = String(b.id || `bone-${next.length + 1}`).trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        next.push({
+          id,
+          name: String(b.name || 'Bone').trim().slice(0, 32) || 'Bone',
+          root: [rx, ry],
+          tip: [tx, ty],
+          radius: clamp(Number.isFinite(Number(b.radius)) ? Number(b.radius) : 0.28, 0.08, 1.2)
+        });
+      }
+    }
+    d.bones = next;
+    computeBoneWeights();
+    if (body && d.stuck.length) {
+      for (const s of d.stuck) for (const l of s.lumps) {
+        if (l.host === body && l.near < 0 && d.bones.length) l.near = nearestPoint(s.at[0], s.at[1]);
+      }
+    }
+    bent = '';
+    d.pose();
+    return d.bones;
   };
 
   // Which of the body's points belong to a limb that was pulled out of it, and how far along, so it can wave.
@@ -789,7 +849,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
       } else if (def.how === 'wear') for (const { pos } of parts.slice(0, 1)) for (let i = 0; i < pos.length; i += 9) if (abs(pos[i]) < 0.22 && pos[i + 2] > 0.05 && pos[i + 1] < 0.12) {      // worn low it goes over the forehead, and not into it
         const x = q.x + pos[i] * c - pos[i + 1] * w, y = q.y + pos[i] * w + pos[i + 1] * c, h = d.top(x, y); if (h > 0) zAt = max(zAt, h + k * 0.02 - pos[i + 2] * k);
       }
-      const near = q.host === body && d.pulls.length ? nearestPoint(q.x, q.y) : -1;
+      const near = q.host === body && (d.pulls.length || d.bones.length) ? nearestPoint(q.x, q.y) : -1;
       parts.forEach((part, m) => {
         const at = n * parts.length + m; let l = s.lumps[at];
         if (!l) {
@@ -866,8 +926,17 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
 
   // ---- bending. Everything below works on points in the creature's own space, feet at y = foot.
   let P = { ...REST };
+  const activePullJoints = (joints) => {
+    if (!joints || !d.pulls.length) return null;
+    let out = null;
+    for (let k = 0; k < d.pulls.length; k++) {
+      const a = Number(joints['pull:' + k]) || 0;
+      if (abs(a) > 1e-4) (out ??= new Float64Array(d.pulls.length))[k] = a;
+    }
+    return out;
+  };
   const bend = (piece) => {
-    const s = P.squash, w = 1 / sqrt(s), H = d.height * s || 1, k = P.bend, sw = piece?.attach && !piece.leg && !piece.trunk ? P.sway : 0, cs = cos(P.twist), sn = sin(P.twist);
+    const s = P.squash, w = 1 / sqrt(s), H = d.height * s || 1, k = P.bend, sw = piece?.attach && !piece.leg && !piece.trunk ? P.sway : 0;
     const go = P.step || P.lift, walk = go && piece?.leg && !piece.trunk;
     const tread = (x, y, leg, k) => {                        // from the hip: forward or back, and the one in the air is drawn up a little, as a knee would
       const [ax, ay] = leg.attach, dx = x - ax, dy = y - ay, side = leg.both ? (dx < 0 ? -1 : 1) : leg.turn ?? 1, a = P.step * side * 0.34 * k, c = cos(a), q = sin(a), up = max(0, P.lift * side) * 0.24 * k;
@@ -877,12 +946,50 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     // worked out here, and nothing below makes an array or calls hypot(), which is many times slower than sqrt().
     const { sway, twist, ripple, phase } = P, thick = P.swell * (piece?.pop ?? 1), flat = max(thick, 0.05), wide = 9 / (d.width || 1), foot = d.foot, curl = abs(k) > 1e-4;
     const stride = go ? piece?.stride : null, swing = sway ? piece?.swing : null, both = sw ? piece.both : false, [px = 0, py = 0] = piece?.attach ?? [], far = piece?.reach ?? 1, turn = sw * (both ? 0.6 : 1);
+    const joints = P.joints;
+    const pullJ = piece === body && piece?.from ? activePullJoints(joints) : null;
+    const pullStride = pullJ ? piece.stride : null, pullSwing = pullJ ? piece.swing : null;
+    let pieceJ = 0;
+    if (joints && piece && piece !== body && piece.attach && piece.reach && !piece.trunk) {
+      const idx = d.pieces.indexOf(piece);
+      if (idx >= 0) { const a = Number(joints['piece:' + idx]) || 0; if (abs(a) > 1e-4) pieceJ = a; }
+    }
+    let activeBones = null;
+    if (joints && piece === body && body?.boneWeights) {
+      for (let bi = 0; bi < d.bones.length; bi++) {
+        const b = d.bones[bi], a = Number(joints['bone:' + b.id]) || 0;
+        if (abs(a) > 1e-4) (activeBones ??= []).push({ ax: b.root[0], ay: b.root[1], angle: a, weights: body.boneWeights[bi] });
+      }
+    }
     return (x, y, z, nx, ny, nz, out, i = -1) => {
       let v;
       if (stride && i >= 0 && stride[i]) { const q = tread(x, y, d.pulls[piece.from[i]], stride[i]); x = q[0]; y = q[1]; }
       if (walk) { const q = tread(x, y, piece, min(1, 1.6 * sqrt((x - px) * (x - px) + (y - py) * (y - py)) / far)); x = q[0]; y = q[1]; }
       if (swing && i >= 0 && swing[i]) { const at = d.pulls[piece.from[i]].attach, ax = at[0], ay = at[1], a = sway * swing[i] * (ax < 0 ? -1 : 1), dx = x - ax, dy = y - ay, c = cos(a), q = sin(a); x = ax + dx * c - dy * q; y = ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
       if (sw) { const dx = x - px, dy = y - py, a = turn * ((both ? dx : px) < 0 ? -1 : 1) * min(1, sqrt(dx * dx + dy * dy) / far), c = cos(a), q = sin(a); x = px + dx * c - dy * q; y = py + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
+      if (pullJ && i >= 0) {
+        const pk = piece.from[i], pa = pullJ[pk];
+        if (pa) {
+          const pw = max(pullStride ? pullStride[i] : 0, pullSwing ? pullSwing[i] : 0);
+          if (pw > 1e-4) {
+            const at = d.pulls[pk].attach, ax = at[0], ay = at[1], a = pa * pw, dx = x - ax, dy = y - ay, c = cos(a), q = sin(a);
+            x = ax + dx * c - dy * q; y = ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+          }
+        }
+      }
+      if (pieceJ) {
+        const dx = x - px, dy = y - py, a = pieceJ * min(1, sqrt(dx * dx + dy * dy) / far), c = cos(a), q = sin(a);
+        x = px + dx * c - dy * q; y = py + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+      }
+      if (activeBones && i >= 0) {
+        for (let bi = 0; bi < activeBones.length; bi++) {
+          const ab = activeBones[bi], bw = ab.weights[i];
+          if (bw > 1e-4) {
+            const a = ab.angle * bw, dx = x - ab.ax, dy = y - ab.ay, c = cos(a), q = sin(a);
+            x = ab.ax + dx * c - dy * q; y = ab.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+          }
+        }
+      }
       z *= thick; nz /= flat;
       x *= w; z *= w; y = (y - foot) * s; nx /= w; nz /= w; ny /= s;
       if (ripple) y += ripple * (1 + sin(x * wide + phase)) / 2;             // a hump that travels along something long
@@ -893,7 +1000,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     };
   };
   const bendMesh = (piece, host = piece, near = -1) => {
-    const g = piece.mesh.geometry, { position, normal } = g.attributes, pos = position.array, nrm = normal.array, a = piece.shape, b = piece.shapeN, f = bend(host), o = new Float64Array(6);
+    const g = piece.mesh.geometry, { position, normal } = g.attributes, pos = position.array, nrm = normal.array, a = piece.shape, b = piece.shapeN, f = bend(host), o = _bendOut;
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     // Three points in four only lie between two others, so those are put back between them by refine()'s own rule, a
     // tenth of the work of bending them.
@@ -920,7 +1027,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
   // export find the clay where it is drawn. Nothing is sent to the graphics card, which bends from the shape at rest.
   const bake = (piece, host = piece.kind === 'sticker' ? piece.host : piece, near = piece.kind === 'sticker' ? piece.near : -1) => {
     const b = piece.mesh.userData.bend; if (b.u.uBendM.value.y < 0.5 || b.baked === posed) return;
-    const { position, normal } = piece.mesh.geometry.attributes, pos = position.array, nrm = normal.array, a = piece.shape, n = piece.shapeN, f = bend(host), o = new Float64Array(6);
+    const { position, normal } = piece.mesh.geometry.attributes, pos = position.array, nrm = normal.array, a = piece.shape, n = piece.shapeN, f = bend(host), o = _bendOut;
     for (let i = 0, k = 0; i < a.length; i += 3, k++) {
       f(a[i], a[i + 1], a[i + 2], n[i], n[i + 1], n[i + 2], o, host === piece ? k : near);
       pos[i] = o[0]; pos[i + 1] = o[1]; pos[i + 2] = o[2]; nrm[i] = o[3]; nrm[i + 1] = o[4]; nrm[i + 2] = o[5];
@@ -998,24 +1105,156 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
   };
   const FRONT = new THREE.Vector3(0, 0, 1);
   let bent = '';
+  const hasActiveJoint = (joints) => {
+    if (!joints) return false;
+    for (const k in joints) { const v = Number(joints[k]); if (Number.isFinite(v) && abs(v) > 1e-4) return true; }
+    return false;
+  };
+  const pieceUsesCpuJoint = (piece, joints) => {
+    if (!piece || !joints) return false;
+    if (piece === body) {
+      for (let k = 0; k < d.pulls.length; k++) if (abs(Number(joints['pull:' + k]) || 0) > 1e-4) return true;
+      for (let bi = 0; bi < d.bones.length; bi++) if (abs(Number(joints['bone:' + d.bones[bi].id]) || 0) > 1e-4) return true;
+      return false;
+    }
+    if (piece.attach && piece.reach && !piece.trunk) {
+      const idx = d.pieces.indexOf(piece);
+      if (idx >= 0 && abs(Number(joints['piece:' + idx]) || 0) > 1e-4) return true;
+    }
+    return false;
+  };
   d.pose = (next) => {
     const again = !next; next ??= P;
-    P = { ...REST, ...next };
+    P = { ...REST, ...next, joints: next.joints && typeof next.joints === 'object' ? next.joints : {} };
+    const jointsKey = hasActiveJoint(P.joints)
+      ? Object.keys(P.joints).filter((k) => { const v = Number(P.joints[k]); return Number.isFinite(v) && abs(v) > 1e-4; }).sort().map((k) => `${k}:${Number(P.joints[k]).toFixed(4)}`).join('|')
+      : '';
     // Somebody who holds still and only looks around needs no bending. pose() by itself is for clay that has changed.
-    const as = [P.squash, P.bend, P.sway, P.twist, P.step, P.lift, P.swell, P.ripple, P.ripple && P.phase, ...d.pieces.map((p) => p.pop), ...d.stuck.map((s) => s.pop)].join();
+    const as = [P.squash, P.bend, P.sway, P.twist, P.step, P.lift, P.swell, P.ripple, P.ripple && P.phase, jointsKey, ...d.pieces.map((p) => p.pop), ...d.stuck.map((s) => s.pop)].join();
     if (again || as !== bent) {
       posed++;
       if (gpu) { const s = P.squash; shared.uBendA.value.set(s, 1 / sqrt(s), d.foot, d.height * s || 1); shared.uBendB.value.set(P.bend, P.twist, P.ripple, 9 / (d.width || 1)); shared.uBendC.value.set(P.phase, P.sway, P.step, P.lift); }
-      for (const p of d.pieces) (gpu ? gpuBend : bendMesh)(p);
+      for (const p of d.pieces) {
+        const useCpu = !gpu || (Boolean(jointsKey) && pieceUsesCpuJoint(p, P.joints));
+        if (!useCpu) gpuBend(p);
+        else if (gpu) cpuBend(p);
+        else bendMesh(p);
+      }
       // A sticker still landing grows round the middle of its bent shape, which only the processor knows.
-      for (const s of d.stuck) for (const l of s.lumps) { if (gpu && s.pop === 1) gpuBend(l, l.host, l.near); else { (gpu ? cpuBend : bendMesh)(l, l.host, l.near); if (s.pop !== 1) swellUp(l, s.pop); } }
+      for (const s of d.stuck) for (const l of s.lumps) {
+        const hostCpu = Boolean(jointsKey) && pieceUsesCpuJoint(l.host, P.joints);
+        if (gpu && s.pop === 1 && !hostCpu) gpuBend(l, l.host, l.near);
+        else { (gpu ? cpuBend : bendMesh)(l, l.host, l.near); if (s.pop !== 1) swellUp(l, s.pop); }
+      }
     }
     bent = as;
-    const face = bend(null), o = [0, 0, 0, 0, 0, 0];
+    const face = bend(null), o = _bendOut;
     for (const e of d.eyes) { const q = [...e.p]; const m = [0, 0, 0]; for (const k of d.marks) markShift(k, ...e.p, m); face(q[0] + m[0], q[1] + m[1], q[2] + m[2], e.n.x, e.n.y, e.n.z, o); e.group.position.set(o[0], o[1], o[2]); e.group.quaternion.setFromUnitVectors(FRONT, new THREE.Vector3(o[3], o[4], o[5])); e.group.scale.setScalar(max(0.01, P.eyes * (e.group.userData.stuck?.pop ?? 1))); poseEye(e, P.look, P.shut, P.mouth); }
     if (P.eyes > 0.6 && !d.held) d.say?.(P.mouth);
     for (const [name, m] of Object.entries(d.mouths)) { m.mesh.visible = name === P.mouth && P.eyes > 0.6; if (m.mesh.visible) (gpu ? gpuBend : bendMesh)(m); }
     group.position.set((d.origin?.[0] ?? 0) + P.x, P.y, 0); hull.rotation.set(0, P.turn, P.lean);
+  };
+  // Returns the puppet's rig skeleton in d.hull local space (midplane z = 0, post-bend(), pre-hull.rotation/wrapper).
+  d.getSkeleton = () => {
+    const out = [];
+    if (!body) return out;
+    const f = bend(null), o = _bendOut;
+    const mapPt = (x, y, z = 0) => { f(x, y, z, 0, 0, 1, o); return [o[0], o[1], o[2]]; };
+    const rot2 = (ax, ay, x, y, a) => {
+      if (abs(a) <= 1e-6) return [x, y];
+      const dx = x - ax, dy = y - ay, c = cos(a), q = sin(a);
+      return [ax + dx * c - dy * q, ay + dx * q + dy * c];
+    };
+    const joints = P.joints || {};
+    const midY = d.foot + d.height * 0.55;
+    const topY = d.foot + d.height * 0.96;
+    out.push({
+      id: 'spine',
+      name: 'Spine',
+      kind: 'spine',
+      root: mapPt(0, d.foot, 0),
+      tip: mapPt(0, midY, 0),
+      angle: Number(P.bend) || 0,
+      restAngle: 0,
+      removable: false
+    });
+    out.push({
+      id: 'head',
+      name: 'Head',
+      kind: 'head',
+      root: mapPt(0, midY, 0),
+      tip: mapPt(0, topY, 0),
+      angle: Number(P.lean) || 0,
+      restAngle: 0,
+      removable: false
+    });
+    let pullLegN = 0, pullArmN = 0;
+    d.pulls.forEach((p, k) => {
+      if (!p.attach || !p.reach || !p.path?.length) return;
+      const tipRaw = p.path.at(-1);
+      const id = 'pull:' + k;
+      const angle = Number(joints[id]) || 0;
+      const restAngle = Math.atan2(tipRaw[1] - p.attach[1], tipRaw[0] - p.attach[0]);
+      const [tx, ty] = rot2(p.attach[0], p.attach[1], tipRaw[0], tipRaw[1], angle);
+      const label = p.leg ? `Leg ${++pullLegN}` : `Limb ${++pullArmN}`;
+      out.push({
+        id,
+        name: label,
+        kind: 'pull',
+        root: mapPt(p.attach[0], p.attach[1], 0),
+        tip: mapPt(tx, ty, 0),
+        angle,
+        restAngle,
+        removable: false
+      });
+    });
+    let pieceLegN = 0, pieceArmN = 0;
+    d.pieces.forEach((p, idx) => {
+      if (p === body || !p.attach || !p.reach || p.trunk) return;
+      const pts = p.path || p.trace;
+      let tipRaw = [p.attach[0], p.attach[1] + p.reach];
+      if (pts?.length) {
+        let bestD = -1;
+        for (const pt of pts) {
+          const dd = (pt[0] - p.attach[0]) ** 2 + (pt[1] - p.attach[1]) ** 2;
+          if (dd > bestD) { bestD = dd; tipRaw = pt; }
+        }
+      }
+      const id = 'piece:' + idx;
+      const angle = Number(joints[id]) || 0;
+      const restAngle = Math.atan2(tipRaw[1] - p.attach[1], tipRaw[0] - p.attach[0]);
+      const swayAng = !p.leg ? (Number(P.sway) || 0) * (p.both ? 0.6 : 1) * ((p.both ? tipRaw[0] - p.attach[0] : p.attach[0]) < 0 ? -1 : 1) : 0;
+      const [tx, ty] = rot2(p.attach[0], p.attach[1], tipRaw[0], tipRaw[1], angle + swayAng);
+      const label = p.leg ? `Leg ${++pieceLegN}` : `Limb ${++pieceArmN}`;
+      out.push({
+        id,
+        name: label,
+        kind: 'piece',
+        root: mapPt(p.attach[0], p.attach[1], 0),
+        tip: mapPt(tx, ty, 0),
+        angle,
+        restAngle,
+        removable: false
+      });
+    });
+    for (const b of d.bones) {
+      const id = 'bone:' + b.id;
+      const angle = Number(joints[id]) || 0;
+      const restAngle = Math.atan2(b.tip[1] - b.root[1], b.tip[0] - b.root[0]);
+      const [tx, ty] = rot2(b.root[0], b.root[1], b.tip[0], b.tip[1], angle);
+      out.push({
+        id,
+        name: b.name,
+        kind: 'bone',
+        boneId: b.id,
+        root: mapPt(b.root[0], b.root[1], 0),
+        tip: mapPt(tx, ty, 0),
+        angle,
+        restAngle,
+        removable: true
+      });
+    }
+    return out;
   };
   // Take back the last thing that was done to it. Returns false when only the body is left.
   d.undo = () => {

@@ -7,6 +7,8 @@ import {
   CAPTION_STYLES,
   DEFAULT_POSE,
   DEFAULT_CAMERA,
+  STARTER_CAT_SKETCH,
+  STARTER_CAT_BONES,
   resolveClayColor,
   hexFromColor,
   sketchToActorOps,
@@ -16,6 +18,8 @@ import {
   createFrame,
   createDefaultPose,
   createDefaultCamera,
+  clonePose,
+  cloneBone,
   cloneCaption,
   cloneBehindStroke,
   recipeSignature,
@@ -846,6 +850,128 @@ describe('stampActIntoFrames frame metadata cloning', () => {
       assert.equal(f.captions.length, 1);
       assert.equal(f.captions[0].text, 'Boing!');
       assert.notEqual(f.captions[0], project.frames[0].captions[0]);
+    }
+  });
+});
+
+describe('clay bone rigging (pose.joints and actor.bones)', () => {
+  it('defaults, sanitizes, clamps, and deep-clones pose.joints', () => {
+    assert.deepEqual(DEFAULT_POSE.joints, {});
+    const p = createDefaultPose({
+      joints: {
+        ' bone:tail ': 4.5,
+        'bone:leg-l': -9.2,
+        'pull:0': 0.75,
+        badNan: NaN,
+        badInf: Infinity,
+        badStr: 'oops',
+        '': 1,
+        ['__proto__']: 1,
+        constructor: 1
+      }
+    });
+    assert.deepEqual(p.joints, {
+      'bone:tail': 2.6,
+      'bone:leg-l': -2.6,
+      'pull:0': 0.75
+    });
+
+    const copy = clonePose(p);
+    copy.joints['bone:tail'] = 0.2;
+    assert.equal(p.joints['bone:tail'], 2.6);
+  });
+
+  it('interpolates pose.joints across union of keys, defaulting absent joints to 0', () => {
+    const actorId = 'cat';
+    const frames = [
+      createFrame({
+        ease: 'even',
+        poses: {
+          [actorId]: createDefaultPose({ joints: { 'bone:tail': 0.8, 'bone:leg-l': 0.4 } })
+        }
+      }),
+      createFrame({
+        poses: {
+          [actorId]: createDefaultPose({ joints: { 'bone:tail': -0.4, 'bone:leg-r': -0.6 } })
+        }
+      })
+    ];
+
+    const mid = interpolatePose(frames, 0, 1, 0.5, actorId);
+    assert.ok(Math.abs(mid.joints['bone:tail'] - 0.2) < 1e-6);
+    assert.ok(Math.abs(mid.joints['bone:leg-l'] - 0.2) < 1e-6);
+    assert.ok(Math.abs(mid.joints['bone:leg-r'] - -0.3) < 1e-6);
+
+    const eased = [
+      createFrame({
+        ease: 'in',
+        poses: { [actorId]: createDefaultPose({ joints: { 'bone:tail': 0 } }) }
+      }),
+      createFrame({
+        poses: { [actorId]: createDefaultPose({ joints: { 'bone:tail': 1 } }) }
+      })
+    ];
+    assert.ok(Math.abs(interpolatePose(eased, 0, 1, 0.5, actorId).joints['bone:tail'] - 0.25) < 1e-6);
+  });
+
+  it('normalizes actor.bones, clamps radius, deduplicates IDs, and updates recipeSignature', () => {
+    assert.equal(cloneBone(null), null);
+    assert.equal(cloneBone({ id: 'x', root: [NaN, 0], tip: [1, 1] }), null);
+    assert.equal(cloneBone({ id: 'x', root: [0], tip: [1, 1] }), null);
+
+    const a = createActor({
+      id: 'puppet',
+      bones: [
+        { id: 'tail', name: 'Tail', root: [0.1, 0.2], tip: [0.5, 0.8], radius: 5 },
+        { id: 'tail', name: 'Duplicate', root: [0, 0], tip: [1, 1], radius: 0.3 },
+        { id: 'ear', name: 'Ear', root: [0, 1], tip: [0.1, 1.3], radius: 0.01 },
+        { id: 'def', name: 'DefaultR', root: [0, 0], tip: [0, 0.5] }
+      ]
+    });
+    assert.equal(a.bones.length, 3);
+    assert.equal(a.bones[0].radius, 1.2);
+    assert.equal(a.bones[1].radius, 0.08);
+    assert.equal(a.bones[2].radius, 0.28);
+
+    const withoutBones = createActor({ id: 'puppet', bones: [] });
+    assert.notEqual(recipeSignature(a), recipeSignature(withoutBones));
+  });
+
+  it('pre-rigs starter Clay Cat with Tail, Left leg, and Right leg inside its local silhouette', () => {
+    const project = createStarterProject();
+    const cat = project.cast[0];
+    assert.equal(cat.name, 'Clay Cat');
+    assert.equal(cat.bones.length, 3);
+    assert.deepEqual(cat.bones.map((b) => b.id), ['tail', 'leg-l', 'leg-r']);
+    assert.deepEqual(cat.bones.map((b) => b.name), ['Tail', 'Left leg', 'Right leg']);
+    assert.equal(STARTER_CAT_BONES.length, 3);
+
+    // Compute exact d.origin-subtracted polygon of STARTER_CAT_SKETCH
+    const bodyWorld = cat.ops[0].stroke;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity;
+    for (const [wx, wy] of bodyWorld) {
+      if (wx < x0) x0 = wx;
+      if (wx > x1) x1 = wx;
+      if (wy < y0) y0 = wy;
+    }
+    const ox = (x0 + x1) / 2;
+    const oy = y0;
+    const poly = bodyWorld.map(([wx, wy]) => [wx - ox, wy - oy]);
+    const pointInPoly = (x, y) => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j];
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+
+    assert.equal(STARTER_CAT_SKETCH.length, bodyWorld.length);
+    for (const b of cat.bones) {
+      assert.equal(pointInPoly(b.root[0], b.root[1]), true, `${b.name} root ${JSON.stringify(b.root)} must be inside Clay Cat`);
+      assert.equal(pointInPoly(b.tip[0], b.tip[1]), true, `${b.name} tip ${JSON.stringify(b.tip)} must be inside Clay Cat`);
     }
   });
 });
