@@ -6,12 +6,14 @@ import {
   mergePlayActorsIntoProject
 } from '../src/play-bridge.js';
 import {
+  STARTER_CAT_SKETCH,
   createActor,
   createDefaultPose,
   createDefaultStage,
   createFrame,
   createStarterProject,
-  cloneBehindStroke
+  cloneBehindStroke,
+  sketchToActorOps
 } from '../src/models.js';
 import { MAX_ACTORS, normalizeProject } from '../src/project.js';
 
@@ -251,6 +253,33 @@ describe('playCreaturesToActors', () => {
     // All actor IDs must be unique across both existingCast and new actors
     const allIds = [...existingCast.map((a) => a.id), ...actors.map((a) => a.id)];
     assert.equal(new Set(allIds).size, allIds.length);
+  });
+
+  it('auto-rigs silhouette limbs on transferred Play Mode creatures without duplicating pulled limbs', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const leftPull = [[-0.38, 0.55], [-0.62, 0.62], [-0.78, 0.72]];
+
+    const [cat, prop] = playCreaturesToActors([
+      {
+        name: 'Clay Cat',
+        seed: 46,
+        eyes: true,
+        ops: [...catOps, { limb: leftPull }]
+      },
+      {
+        name: 'Clay Ball',
+        seed: 12,
+        eyes: false,
+        ops: catOps
+      }
+    ]);
+
+    assert.ok(cat.bones.length >= 3, `expected auto-rigged bones on Clay Cat, got ${cat.bones.length}`);
+    assert.ok(cat.bones.some((b) => b.name === 'Tail'));
+    assert.ok(cat.bones.some((b) => b.name === 'Left leg'));
+    assert.ok(cat.bones.some((b) => b.name === 'Right leg'));
+    // Prop with eyes: false stays un-rigged
+    assert.deepEqual(prop.bones, []);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   resolveClayColor
 } from './models.js';
 import { MAX_ACTORS, cloneProject, normalizeProject } from './project.js';
+import { analyzeSilhouetteBones } from './auto-rig.js';
 
 const MAX_SIMPLIFIED_POINTS = 200;
 
@@ -219,13 +220,17 @@ export function playCreaturesToActors(creatures, existingCast = []) {
     while (usedIds.has(id)) id = makeId('play-actor');
     usedIds.add(id);
 
+    const eyes = creature.eyes !== false;
+    const bones = eyes ? analyzeSilhouetteBones(ops) : [];
+
     actors.push(createActor({
       id,
       name,
       seed,
       scale: Number.isFinite(Number(creature.scale)) ? Number(creature.scale) : 1,
-      eyes: creature.eyes !== false,
-      ops
+      eyes,
+      ops,
+      bones
     }));
   }
 

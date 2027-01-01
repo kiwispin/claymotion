@@ -1,0 +1,192 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { analyzeSilhouetteBones } from '../src/auto-rig.js';
+import { STARTER_CAT_SKETCH, sketchToActorOps } from '../src/models.js';
+import { SKETCHES } from '../src/clay/sketches.js';
+
+function getLocalBodyPoly(ops) {
+  const body = ops[0].stroke;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let y0 = Infinity;
+  for (const [x, y] of body) {
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+  }
+  const ox = (x0 + x1) * 0.5;
+  const oy = y0;
+  return body.map(([x, y]) => [x - ox, y - oy]);
+}
+
+function pointInPoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointToSegDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy || 1e-12;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+function assertValidBones(bones, poly, label) {
+  const seenIds = new Set();
+  for (const b of bones) {
+    assert.equal(typeof b.id, 'string', `${label}: bone.id must be string`);
+    assert.ok(b.id.length > 0, `${label}: bone.id must be non-empty`);
+    assert.equal(seenIds.has(b.id), false, `${label}: duplicate bone id ${b.id}`);
+    seenIds.add(b.id);
+    assert.equal(typeof b.name, 'string', `${label}: bone.name must be string`);
+    assert.ok(b.name.length > 0, `${label}: bone.name must be non-empty`);
+    assert.ok(Number.isFinite(b.root[0]) && Number.isFinite(b.root[1]), `${label}: finite root`);
+    assert.ok(Number.isFinite(b.tip[0]) && Number.isFinite(b.tip[1]), `${label}: finite tip`);
+    assert.ok(Number.isFinite(b.radius) && b.radius >= 0.14 && b.radius <= 0.38, `${label}: radius ${b.radius} in [0.14, 0.38]`);
+    assert.equal(pointInPoly(b.root[0], b.root[1], poly), true, `${label} ${b.name} root ${JSON.stringify(b.root)} must sit inside silhouette`);
+    assert.equal(pointInPoly(b.tip[0], b.tip[1], poly), true, `${label} ${b.name} tip ${JSON.stringify(b.tip)} must sit inside silhouette`);
+  }
+}
+
+describe('analyzeSilhouetteBones', () => {
+  it('returns [] for empty, invalid, short open, or degenerate ops', () => {
+    assert.deepEqual(analyzeSilhouetteBones(null), []);
+    assert.deepEqual(analyzeSilhouetteBones([]), []);
+    assert.deepEqual(analyzeSilhouetteBones([{ sticker: 'star', at: [0, 0.5], size: 0.3, turn: 0 }]), []);
+    assert.deepEqual(analyzeSilhouetteBones([{ stroke: [[0, 0], [1, 0]], color: 'tomato' }]), []);
+    assert.deepEqual(analyzeSilhouetteBones([{ stroke: [[0, 0], [0.5, 0], [1, 0], [1.5, 0]], color: 'tomato' }]), []);
+    assert.deepEqual(analyzeSilhouetteBones(sketchToActorOps([STARTER_CAT_SKETCH], { height: 1.4 }), { maxBones: 0 }), []);
+  });
+
+  it('returns 0 bones for plain circles, ovals, and squares', () => {
+    const circle = Array.from({ length: 32 }, (_, i) => {
+      const a = (i / 31) * Math.PI * 2;
+      return [50 + Math.cos(a) * 40, 50 + Math.sin(a) * 40];
+    });
+    const oval = Array.from({ length: 32 }, (_, i) => {
+      const a = (i / 31) * Math.PI * 2;
+      return [50 + Math.cos(a) * 28, 50 + Math.sin(a) * 44];
+    });
+    const square = [[10, 10], [90, 10], [90, 90], [10, 90], [10, 10]];
+
+    assert.deepEqual(analyzeSilhouetteBones(sketchToActorOps([circle], { height: 1.4 })), []);
+    assert.deepEqual(analyzeSilhouetteBones(sketchToActorOps([oval], { height: 1.4 })), []);
+    assert.deepEqual(analyzeSilhouetteBones(sketchToActorOps([square], { height: 1.4 })), []);
+  });
+
+  it('rigs STARTER_CAT_SKETCH with Tail, Left leg, and Right leg cleanly inside silhouette', () => {
+    const ops = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const poly = getLocalBodyPoly(ops);
+    const bones = analyzeSilhouetteBones(ops);
+
+    assert.ok(bones.length >= 3 && bones.length <= 6, `expected 3..6 bones, got ${bones.length}`);
+    assertValidBones(bones, poly, 'STARTER_CAT');
+
+    const names = bones.map((b) => b.name);
+    assert.ok(names.includes('Tail'), `expected Tail bone, got ${names}`);
+    assert.ok(names.includes('Left leg'), `expected Left leg bone, got ${names}`);
+    assert.ok(names.includes('Right leg'), `expected Right leg bone, got ${names}`);
+
+    const tail = bones.find((b) => b.name === 'Tail');
+    assert.ok(tail.tip[0] > 0.35 && tail.tip[1] > 0.65, `expected Tail tip on right side, got ${JSON.stringify(tail.tip)}`);
+  });
+
+  it('keeps Cat right tail/legs when a left arm is pulled and deduplicates overlapping pulled limbs', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+
+    // Pulled left arm (exact user screenshot scenario)
+    const leftPull = [[-0.38, 0.55], [-0.62, 0.62], [-0.78, 0.72]];
+    const withLeftPull = [...catOps, { limb: leftPull }];
+    const bonesLeft = analyzeSilhouetteBones(withLeftPull);
+    assertValidBones(bonesLeft, getLocalBodyPoly(withLeftPull), 'STARTER_CAT + left pull');
+    assert.ok(bonesLeft.some((b) => b.name === 'Tail'));
+    assert.ok(bonesLeft.some((b) => b.name === 'Left leg'));
+    assert.ok(bonesLeft.some((b) => b.name === 'Right leg'));
+
+    // Ensure NO auto-bone duplicates the pulled left arm
+    for (const b of bonesLeft) {
+      let minDist = Infinity;
+      for (let i = 1; i < leftPull.length; i++) {
+        minDist = Math.min(minDist, pointToSegDist(b.tip[0], b.tip[1], leftPull[i - 1][0], leftPull[i - 1][1], leftPull[i][0], leftPull[i][1]));
+      }
+      assert.ok(minDist > 0.25, `bone ${b.name} unexpectedly overlaps pulled left arm (dist=${minDist})`);
+    }
+
+    // Pulled overlapping right arm/tail should suppress the Tail auto-bone while keeping legs
+    const rightPull = [[0.25, 0.54], [0.45, 0.72], [0.58, 0.92]];
+    const withRightPull = [...catOps, { limb: rightPull }];
+    const bonesRight = analyzeSilhouetteBones(withRightPull);
+    assert.ok(!bonesRight.some((b) => b.name === 'Tail'), 'overlapping right pull should suppress Tail auto-bone');
+    assert.ok(bonesRight.some((b) => b.name === 'Left leg'));
+    assert.ok(bonesRight.some((b) => b.name === 'Right leg'));
+  });
+
+  it('detects arms and legs on a synthetic person silhouette', () => {
+    const person = [
+      [42, 8], [50, 4], [58, 8], [60, 18], [56, 26], [62, 30], [88, 32], [90, 40], [64, 42],
+      [64, 60], [66, 95], [56, 95], [52, 66], [48, 66], [44, 95], [34, 95], [36, 60],
+      [36, 42], [10, 40], [12, 32], [38, 30], [44, 26], [40, 18], [42, 8]
+    ];
+    const ops = sketchToActorOps([person], { height: 1.5 });
+    const bones = analyzeSilhouetteBones(ops);
+    assertValidBones(bones, getLocalBodyPoly(ops), 'Synthetic Person');
+
+    const names = bones.map((b) => b.name);
+    assert.ok(names.includes('Left leg'), `missing Left leg in ${names}`);
+    assert.ok(names.includes('Right leg'), `missing Right leg in ${names}`);
+    assert.ok(names.includes('Left arm'), `missing Left arm in ${names}`);
+    assert.ok(names.includes('Right arm'), `missing Right arm in ${names}`);
+  });
+
+  it('detects all 4 legs on a synthetic dog and all 8 arms on an octopus with maxBones=8', () => {
+    const dog4 = [
+      [5, 42], [8, 30], [18, 22], [28, 25], [34, 36], [72, 38], [82, 25], [92, 16], [95, 22], [88, 38],
+      [86, 62], [88, 92], [78, 92], [75, 65], [66, 65], [63, 92], [54, 92], [54, 62],
+      [36, 62], [34, 92], [25, 92], [24, 65], [16, 65], [14, 92], [6, 92], [6, 58], [5, 42]
+    ];
+    const dogOps = sketchToActorOps([dog4], { height: 1.4 });
+    const dogBones = analyzeSilhouetteBones(dogOps);
+    assertValidBones(dogBones, getLocalBodyPoly(dogOps), '4-legged dog');
+    assert.ok(dogBones.filter((b) => /leg/i.test(b.name)).length === 4, `expected 4 dog legs, got ${dogBones.map((b) => b.name)}`);
+
+    const octo = [];
+    for (let i = 0; i <= 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const r = i % 2 === 0 ? 45 : 19;
+      octo.push([50 + Math.cos(a) * r, 50 + Math.sin(a) * r]);
+    }
+    const octoOps = sketchToActorOps([octo], { height: 1.4 });
+    const octoBones = analyzeSilhouetteBones(octoOps, { maxBones: 8 });
+    assertValidBones(octoBones, getLocalBodyPoly(octoOps), '8-arm octopus');
+    assert.equal(octoBones.length, 8, `expected all 8 octopus arms, got ${octoBones.length}`);
+  });
+
+  it('produces valid in-bounds bones within 25ms across all SKETCHES and respects maxBones cap', () => {
+    // Warm up JIT once before measuring individual sketch timings.
+    analyzeSilhouetteBones(sketchToActorOps([STARTER_CAT_SKETCH], { height: 1.4 }));
+
+    for (const sk of SKETCHES) {
+      const ops = sketchToActorOps(sk.lines, { height: 1.4 });
+      const poly = getLocalBodyPoly(ops);
+      const t0 = performance.now();
+      const bones = analyzeSilhouetteBones(ops);
+      const dt = performance.now() - t0;
+
+      assert.ok(dt < 25, `sketch "${sk.name}" took ${dt.toFixed(2)}ms (budget < 25ms)`);
+      assert.ok(bones.length <= 6, `sketch "${sk.name}" exceeded default maxBones=6`);
+      assertValidBones(bones, poly, sk.name);
+    }
+
+    const star = SKETCHES.find((s) => s.name === 'a star');
+    const capped = analyzeSilhouetteBones(sketchToActorOps(star.lines, { height: 1.4 }), { maxBones: 3 });
+    assert.equal(capped.length, 3);
+  });
+});

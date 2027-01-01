@@ -65,6 +65,7 @@ import { STICKERS, fitting } from './clay/claystickers.js';
 import { isClosed } from './clay/claydoodle.js';
 import { PlaySandbox } from './play-sandbox.js';
 import { playCreaturesToActors, mergePlayActorsIntoProject } from './play-bridge.js';
+import { analyzeSilhouetteBones } from './auto-rig.js';
 
 const THEME_KEY = 'claymotion_theme';
 const MODE_KEY = 'claymotion_mode';
@@ -254,7 +255,7 @@ function cacheDom() {
     'sec-text', 'btn-add-caption', 'caption-editor', 'caption-text',
     'caption-style-buttons', 'caption-tail-buttons', 'caption-size', 'caption-size-val',
     'caption-color-grid', 'btn-del-caption',
-    'sec-pose', 'sec-bones', 'bone-list', 'btn-reset-bones', 'btn-add-bone-mode', 'btn-clear-custom-bones',
+    'sec-pose', 'sec-bones', 'bone-list', 'btn-reset-bones', 'btn-auto-rig', 'btn-add-bone-mode', 'btn-clear-custom-bones',
     'actor-select-list', 'actor-name-input', 'chk-actor-visible',
     'btn-flip-actor', 'recolor-input', 'btn-recolor-all', 'pose-parent', 'fine-pose-details', 'pose-legs-wrap',
     'pose-z', 'pose-z-val', 'pose-scale', 'pose-scale-val', 'pose-squash', 'pose-squash-val',
@@ -1087,7 +1088,8 @@ function finishPendingClay() {
     seed: Math.floor(Math.random() * 9000) + 10,
     scale: 1,
     eyes: state.autoEyes,
-    ops
+    ops,
+    bones: state.autoEyes ? analyzeSilhouetteBones(ops) : []
   });
   state.project.cast.push(actor);
   for (const frame of state.project.frames) {
@@ -1826,6 +1828,7 @@ function onOverlayPointerUp(e) {
       engine.syncCast(state.project.cast);
       markAllFramesDirty();
       renderCurrentFrame();
+      syncBoneControls();
       setDirty(true);
       plop();
       toast(`Pulled clay limb on ${actor.name}`);
@@ -2047,6 +2050,48 @@ function clearCustomBones(actorId = state.selectedActorId) {
   setDirty(true);
   thup(0.6);
   toast('Cleared custom bones');
+}
+
+function autoRigSelectedActor(actorId = state.selectedActorId) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor) return [];
+  const nextBones = analyzeSilhouetteBones(actor.ops);
+  const validBoneJoints = new Set(nextBones.map((b) => `bone:${b.id}`));
+
+  pushUndoSnapshot();
+  actor.bones = nextBones;
+  for (const frame of state.project.frames) {
+    const p = frame.poses?.[actor.id];
+    if (p?.joints && typeof p.joints === 'object') {
+      const nextJoints = {};
+      for (const [k, v] of Object.entries(p.joints)) {
+        if (!k.startsWith('bone:') || validBoneJoints.has(k)) {
+          nextJoints[k] = v;
+        }
+      }
+      p.joints = nextJoints;
+    }
+  }
+  if (state.activeBoneId?.startsWith('bone:') && !validBoneJoints.has(state.activeBoneId)) {
+    state.activeBoneId = null;
+  }
+  if (state.hoverBoneId?.startsWith('bone:') && !validBoneJoints.has(state.hoverBoneId)) {
+    state.hoverBoneId = null;
+  }
+  state.cachedSkeleton = null;
+
+  engine?.syncCast(state.project.cast);
+  markAllFramesDirty();
+  renderCurrentFrame({ interactive: false });
+  syncBoneControls();
+  setDirty(true);
+  plop();
+  toast(
+    nextBones.length > 0
+      ? `Auto-rigged ${nextBones.length} clay ${nextBones.length === 1 ? 'bone' : 'bones'}`
+      : 'No extra limbs detected — use Rig (R) to draw bones'
+  );
+  return nextBones;
 }
 
 function getSkeleton(actorId = state.selectedActorId) {
@@ -2725,13 +2770,15 @@ function insertSketch(index, color = state.libraryColor) {
   }
   pushUndoSnapshot();
   const spawn = findSpawnSpot();
+  const ops = sketchToActorOps(sketch.lines, { color, x: 0, height: 1.35 });
   const actor = createActor({
     id: makeId('actor'),
     name: formatSketchTitle(sketch.name),
     seed: 17 + index * 13 + state.project.cast.length * 7,
     scale: 1,
     eyes: true,
-    ops: sketchToActorOps(sketch.lines, { color, x: 0, height: 1.35 })
+    ops,
+    bones: analyzeSilhouetteBones(ops)
   });
   state.project.cast.push(actor);
   for (const frame of state.project.frames) {
@@ -4015,6 +4062,7 @@ function wireEvents() {
   // Pro bone controls
   dom['btn-show-bones']?.addEventListener('click', toggleShowBones);
   dom['btn-reset-bones']?.addEventListener('click', () => resetBones());
+  dom['btn-auto-rig']?.addEventListener('click', () => autoRigSelectedActor());
   dom['btn-add-bone-mode']?.addEventListener('click', () => setTool('rig'));
   dom['btn-clear-custom-bones']?.addEventListener('click', () => clearCustomBones());
 
@@ -4852,6 +4900,7 @@ function exposeDebugHandle() {
     setJoint,
     addBone,
     removeBone,
+    autoRigActor: autoRigSelectedActor,
     getSkeleton,
     undo,
     redo,
