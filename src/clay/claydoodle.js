@@ -69,7 +69,7 @@ function inside(polys, g) {
 function outlineDistance(polys, g) {
   const d = new Float32Array(g.nx * g.ny).fill(1e9);
   for (const p of polys) for (let i = 0; i < p.length; i++) {
-    const [ax, ay] = p[i], [bx, by] = p[(i + 1) % p.length], ex = bx - ax, ey = by - ay, l = ex * ex + ey * ey || 1e-9, reach = 4 * g.cell + sqrt(l);
+    const [ax, ay] = p[i], [bx, by] = p[(i + 1) % p.length], ex = bx - ax, ey = by - ay, l = ex * ex + ey * ey || 1e-9, reach = 6 * g.cell + sqrt(l);
     const cx = (ax + bx) / 2, cy = (ay + by) / 2;
     for (let j = max(0, Math.floor((cy - reach - g.y0) / g.cell)); j <= min(g.ny - 1, Math.ceil((cy + reach - g.y0) / g.cell)); j++)
       for (let k = max(0, Math.floor((cx - reach - g.x0) / g.cell)); k <= min(g.nx - 1, Math.ceil((cx + reach - g.x0) / g.cell)); k++) {
@@ -80,6 +80,55 @@ function outlineDistance(polys, g) {
   return d;
 }
 
+// 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher) so exterior distance stays smooth and
+// exact everywhere in the padded grid instead of hitting a flat clamp that breaks cushion()'s gradient.
+function edt1d(f, n, out, v, z) {
+  let k = 0; v[0] = 0; z[0] = -1e20; z[1] = 1e20;
+  for (let q = 1; q < n; q++) {
+    let s;
+    do {
+      const r = v[k];
+      s = ((f[q] + q * q) - (f[r] + r * r)) / (2 * (q - r));
+    } while (s <= z[k] && --k >= 0);
+    k++; v[k] = q; z[k] = s; z[k + 1] = 1e20;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const dx = q - v[k];
+    out[q] = dx * dx + f[v[k]];
+  }
+}
+
+function fillExteriorDistance(d, mask, nx, ny, cell) {
+  const n = max(nx, ny), big = 1e12, f = new Float32Array(n), out = new Float32Array(n), v = new Int32Array(n), z = new Float32Array(n + 1);
+  const g = new Float32Array(nx * ny);
+  // Seed from cells inside the expanded shape so distances outside measure cleanly from its true boundary.
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) f[j] = mask[i + nx * j] ? 0 : big;
+    edt1d(f, ny, out, v, z);
+    for (let j = 0; j < ny; j++) g[i + nx * j] = out[j];
+  }
+  for (let j = 0; j < ny; j++) {
+    const row = nx * j;
+    for (let i = 0; i < nx; i++) f[i] = g[row + i];
+    edt1d(f, nx, out, v, z);
+    for (let i = 0; i < nx; i++) {
+      const q = row + i;
+      if (mask[q]) continue;
+      // Exact sub-cell outlineDistance is valid near the expanded rim; blend smoothly to exact grid EDT further out
+      // so there is neither a discontinuity nor a flat plateau where pulled limbs cross the rim.
+      const edtD = max(0, sqrt(out[i]) - 0.5) * cell;
+      if (d[q] < 1e8) {
+        const t = clamp((d[q] - cell * 1.0) / (cell * 1.5), 0, 1), w = t * t * (3 - 2 * t);
+        d[q] = d[q] * (1 - w) + edtD * w;
+      } else {
+        d[q] = edtD;
+      }
+    }
+  }
+}
+
 // Polygons (world units) -> { u, at(x, y) }: u is the squared half-thickness, positive inside.
 function swell(polys, resolution = 120) {
   const b = box(polys.flat()), size = max(b[2] - b[0], b[3] - b[1]), cell = size / resolution, pad = 11;       // wide enough for u to level out all the way round, or the four sides come out grubby
@@ -87,8 +136,9 @@ function swell(polys, resolution = 120) {
   const { nx, ny } = g, mask = inside(polys, g), d = outlineDistance(polys, g), u = new Float32Array(nx * ny);
   // a little more clay all along the line, so an ear or a corner ends in a rolled tip and not in a blade
   for (let q = 0; q < d.length; q++) { const s = (mask[q] ? -d[q] : d[q]) - cell * 4; mask[q] = s < 0 ? 1 : 0; d[q] = abs(s); }
+  fillExteriorDistance(d, mask, nx, ny, cell);
   let slope = size * 0.35;                                  // how steeply u falls outside: as steep as just inside
-  const outside = () => { for (let q = 0; q < u.length; q++) if (!mask[q]) u[q] = -slope * min(d[q], cell * 5); };
+  const outside = () => { for (let q = 0; q < u.length; q++) if (!mask[q]) u[q] = -slope * d[q]; };
   outside();
   const w = 2 / (1 + PI / (0.6 * max(nx, ny))), h2 = 4 * cell * cell;
   const relax = (rounds) => { for (let r = 0; r < rounds; r++) for (let odd = 0; odd < 2; odd++) for (let j = 1; j < ny - 1; j++) for (let i = 1 + ((j + odd) & 1), q = i + nx * j; i < nx - 1; i += 2, q += 2) if (mask[q]) u[q] += w * ((u[q - 1] + u[q + 1] + u[q - nx] + u[q + nx] + h2) / 4 - u[q]); };
@@ -112,14 +162,32 @@ function sampleSwell(s) {
     out[0] = wy0 * v0 + wy1 * v1 + wy2 * v2;
     out[1] = (wy0 * dx(r0) + wy1 * dx(q) + wy2 * dx(r2)) / cell;
     out[2] = ((b - 0.5) * v0 - 2 * b * v1 + (b + 0.5) * v2) / cell;
-    const off = hypot(ox - fx, oy - fy) * cell; if (off > 0) out[0] -= s.slope * off;
+    const gx = ox - fx, gy = oy - fy, l = hypot(gx, gy);
+    if (l > 0) {
+      out[0] -= s.slope * l * cell;
+      out[1] = -(s.slope * gx) / l;
+      out[2] = -(s.slope * gy) / l;
+    }
     return out;
   };
 }
 
-// The cushion as a distance function: z squared against u, divided by its slope. depth flattens it front to back.
-function cushion(at, depth = 0.85) {
-  return (x, y, z) => { const zz = z / depth, [u, ux, uy] = at(x, y); return depth * (zz * zz - u) / (2 * sqrt(zz * zz + (ux * ux + uy * uy) / 4 + 1e-7)); };
+// The cushion as a true unit-speed Taubin distance estimate for F(x, y, z) = (z / depth)^2 - u(x, y).
+// Dividing by |∇_{x,y,z} F| keeps |∇f| ≈ 1 at both the front face and the side rim so op.blend() and AO stay clean.
+function cushion(at, depth = 0.85, slope = 0) {
+  const minG2 = slope * slope;
+  const invD = 1 / depth;
+  return (x, y, z) => {
+    const zz = z * invD, [u, ux, uy] = at(x, y);
+    let g2 = ux * ux + uy * uy;
+    if (u < 0 && minG2 > 0) {
+      // Keep the denominator well-behaved across exterior concave medial axes where ∇u cancels to 0.
+      const k = clamp(-u / (slope * 0.03 + 1e-6), 0, 1);
+      g2 = max(g2, minG2 * k);
+    }
+    const dFdz = 2 * zz * invD;
+    return (zz * zz - u) / sqrt(dFdz * dFdz + g2 + 1e-7);
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -177,10 +245,35 @@ function refine(g) {
   return fine;
 }
 
+// Soften baked ambient occlusion before refine(): one neighbor-smoothing pass kills single-cell speckles, and a
+// smooth warm floor prevents deep crevices (like a pulled limb's armpit) from multiplying bright clay into muddy
+// brown/black while preserving gentle handcrafted 3D shading. Applies to both JS and WASM sculpt paths.
+function softenOcclusion(g) {
+  const colAttr = g.attributes.color;
+  const idxAttr = g.index;
+  if (!colAttr || !idxAttr) return g;
+  const col = colAttr.array, idx = idxAttr.array, n = col.length / 3;
+  const sum = new Float32Array(n), deg = new Uint16Array(n);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+    const va = col[a * 3], vb = col[b * 3], vc = col[c * 3];
+    sum[a] += vb + vc; deg[a] += 2;
+    sum[b] += va + vc; deg[b] += 2;
+    sum[c] += va + vb; deg[c] += 2;
+  }
+  for (let i = 0; i < n; i++) {
+    const o = i * 3, self = col[o];
+    const raw = deg[i] ? self * 0.6 + (sum[i] / deg[i]) * 0.4 : self;
+    const a = clamp(0.55 + 0.45 * clamp(raw, 0, 1), 0.55, 1);
+    col[o] = a; col[o + 1] = a * 0.992; col[o + 2] = a * 0.978;
+  }
+  return g;
+}
+
 function makePiece(shape, bounds, color, { seed, scale, detail }) {
   const span = min(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
   const f = handmade(shape, { seed, size: max(0.1, span * 0.45), amount: span * 0.02, dents: 0, bounds });
-  const geometry = refine(sculpt(f, bounds, { detail, ao: 0.9, aoReach: max(0.06, span * 0.3), floor: null, maxSamples: 9e5 }));
+  const geometry = refine(softenOcclusion(sculpt(f, bounds, { detail, ao: 0.65, aoReach: max(0.06, span * 0.3), floor: null, maxSamples: 9e5 })));
   geometry.setAttribute('rest', geometry.attributes.position.clone());
   const mesh = new THREE.Mesh(geometry, clay(color, { ...SURFACE, scale, offset: seed * 1.37, vertexColors: true, rest: true }));
   mesh.material.shadowSide = THREE.FrontSide;               // back faces would leave a rim of light where a foot meets the table
@@ -304,7 +397,7 @@ function facePlace(s, taken = () => false) {
 function sculptParts(name, seed) {
   return (STICKERS[name].parts?.() ?? []).map((p, i) => {
     let { f, box: b, line: edge, depth = 0.6, z = 0 } = p;
-    if (edge) { const s = swell([edge], 64), f0 = cushion(sampleSwell(s), depth), k = s.cell * 3, t = depth * sqrt(s.peak); f = z ? op.move(f0, 0, 0, z) : f0; b = [s.bounds[0] - k, s.bounds[1] - k, z - t - k, s.bounds[2] + k, s.bounds[3] + k, z + t + k]; }
+    if (edge) { const s = swell([edge], 64), f0 = cushion(sampleSwell(s), depth, s.slope), k = s.cell * 3, t = depth * sqrt(s.peak); f = z ? op.move(f0, 0, 0, z) : f0; b = [s.bounds[0] - k, s.bounds[1] - k, z - t - k, s.bounds[2] + k, s.bounds[3] + k, z + t + k]; }
     const mesh = makePiece(f, b, 0xffffff, { seed: seed + i * 5, scale: 3.4, detail: clamp(6 / min(b[3] - b[0], b[4] - b[1], b[5] - b[2]), edge ? 56 : 34, edge ? 60 : 52) }), g = mesh.geometry; mesh.material.dispose();
     return { g, color: p.color, tone: p.tone, gloss: p.gloss, pos: g.attributes.position.array, nrm: g.attributes.normal.array };
   });
@@ -629,7 +722,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
 
   const cushionPiece = (pts, color) => {
     const s = swell([pts]), at = sampleSwell(s), b = s.bounds, on = host(pts, 0.85), lift = on && drape(on.surface, s);
-    const depth = on ? 0.42 : 0.82, z = depth * sqrt(s.peak), pad = s.cell * 3, f0 = cushion(at, depth);
+    const depth = on ? 0.42 : 0.82, z = depth * sqrt(s.peak), pad = s.cell * 3, f0 = cushion(at, depth, s.slope);
     let f = f0, zTop = z;
     const sunk = (x, y) => { const h = lift(x, y); return h - min(h * 0.03, z * 0.35); };                  // pressed in a little, but a small dot not right out of sight
     if (on) { f = (x, y, zz) => f0(x, y, zz - sunk(x, y)) * 0.8; zTop = z + lift.peak; }
