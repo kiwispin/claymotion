@@ -1926,11 +1926,12 @@ textarea {
 }
 
 .bone-badge {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  flex: 0 0 8px;
+  flex: 0 0 9px;
   background: #38bdf8;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.2), inset 0 1.5px 1.5px rgba(255, 255, 255, 0.42);
 }
 
 .bone-badge.spine,
@@ -1944,7 +1945,7 @@ textarea {
 .bone-badge.pull,
 .bone-badge[data-kind="limb"],
 .bone-badge[data-kind="pull"] {
-  background: #f97316;
+  background: #f59e0b;
 }
 
 .bone-badge.piece,

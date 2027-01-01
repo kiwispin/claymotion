@@ -338,13 +338,102 @@ function drawMotionPath(ctx, motionPath) {
   ctx.restore();
 }
 
-const BONE_COLORS = {
-  spine: '#38bdf8',
-  head: '#38bdf8',
-  pull: '#f97316',
-  piece: '#a855f7',
-  bone: '#10b981'
+const PIPE_PALETTES = {
+  bone: {
+    shadow: '#047857',
+    base: '#10b981',
+    light: '#6ee7b7',
+    tip: '#a7f3d0'
+  },
+  pull: {
+    shadow: '#c2410c',
+    base: '#f59e0b',
+    light: '#fde047',
+    tip: '#fef08a'
+  },
+  piece: {
+    shadow: '#6d28d9',
+    base: '#a855f7',
+    light: '#d8b4fe',
+    tip: '#ede9fe'
+  },
+  spine: {
+    shadow: '#0369a1',
+    base: '#38bdf8',
+    light: '#bae6fd',
+    tip: '#e0f2fe'
+  },
+  head: {
+    shadow: '#0369a1',
+    base: '#38bdf8',
+    light: '#bae6fd',
+    tip: '#e0f2fe'
+  }
 };
+
+const BONE_COLORS = {
+  spine: PIPE_PALETTES.spine.base,
+  head: PIPE_PALETTES.head.base,
+  pull: PIPE_PALETTES.pull.base,
+  piece: PIPE_PALETTES.piece.base,
+  bone: PIPE_PALETTES.bone.base
+};
+
+// Reusable scratch buffers for zero-churn arc-length spline resampling (<0.5ms/frame)
+let _denseCap = 256;
+let _denseX = new Float32Array(_denseCap);
+let _denseY = new Float32Array(_denseCap);
+let _denseS = new Float32Array(_denseCap);
+
+let _sampleCap = 256;
+const _wireSamples = {
+  x: new Float32Array(_sampleCap),
+  y: new Float32Array(_sampleCap),
+  tx: new Float32Array(_sampleCap),
+  ty: new Float32Array(_sampleCap),
+  nx: new Float32Array(_sampleCap),
+  ny: new Float32Array(_sampleCap),
+  s: new Float32Array(_sampleCap),
+  u: new Float32Array(_sampleCap),
+  count: 0,
+  totalLen: 0
+};
+
+function ensureDenseCapacity(need) {
+  if (need <= _denseCap) return;
+  let next = _denseCap;
+  while (next < need) next *= 2;
+  const nx = new Float32Array(next);
+  const ny = new Float32Array(next);
+  const ns = new Float32Array(next);
+  nx.set(_denseX);
+  ny.set(_denseY);
+  ns.set(_denseS);
+  _denseX = nx;
+  _denseY = ny;
+  _denseS = ns;
+  _denseCap = next;
+}
+
+function ensureSampleCapacity(need) {
+  if (need <= _sampleCap) return;
+  let next = _sampleCap;
+  while (next < need) next *= 2;
+  _wireSamples.x = new Float32Array(next);
+  _wireSamples.y = new Float32Array(next);
+  _wireSamples.tx = new Float32Array(next);
+  _wireSamples.ty = new Float32Array(next);
+  _wireSamples.nx = new Float32Array(next);
+  _wireSamples.ny = new Float32Array(next);
+  _wireSamples.s = new Float32Array(next);
+  _wireSamples.u = new Float32Array(next);
+  _sampleCap = next;
+}
+
+function bristleHash(k, salt) {
+  const v = Math.sin(k * 12.9898 + salt * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+}
 
 const BONE_HIT_RADIUS = 18;
 const WIRE_SEG_HIT_RADIUS = 14;
@@ -438,6 +527,125 @@ function traceWireSpline(ctx, nodes) {
     const bez = getSplineSegmentBezier(nodes, i);
     ctx.bezierCurveTo(bez.c1x, bez.c1y, bez.c2x, bez.c2y, bez.p2x, bez.p2y);
   }
+}
+
+function sampleWireCurve(nodes, spacing = 3.0) {
+  _wireSamples.count = 0;
+  _wireSamples.totalLen = 0;
+  if (!nodes || nodes.length < 2) return _wireSamples;
+
+  const stepPx = Math.max(1.2, spacing);
+  let denseCount = 0;
+  let totalLen = 0;
+
+  ensureDenseCapacity(4);
+  _denseX[0] = nodes[0].x;
+  _denseY[0] = nodes[0].y;
+  _denseS[0] = 0;
+  denseCount = 1;
+
+  if (nodes.length === 2) {
+    const dx = nodes[1].x - nodes[0].x;
+    const dy = nodes[1].y - nodes[0].y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return _wireSamples;
+    _denseX[1] = nodes[1].x;
+    _denseY[1] = nodes[1].y;
+    _denseS[1] = len;
+    denseCount = 2;
+    totalLen = len;
+  } else {
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const bez = getSplineSegmentBezier(nodes, i);
+      const chord = Math.hypot(bez.p2x - bez.p1x, bez.p2y - bez.p1y);
+      const subSteps = Math.max(8, Math.min(32, Math.ceil(chord / 4)));
+      ensureDenseCapacity(denseCount + subSteps + 1);
+      for (let st = 1; st <= subSteps; st++) {
+        let px;
+        let py;
+        if (st === subSteps) {
+          px = bez.p2x;
+          py = bez.p2y;
+        } else {
+          const u = st / subSteps;
+          const m = 1 - u;
+          const m2 = m * m;
+          const u2 = u * u;
+          const a = m2 * m;
+          const b = 3 * m2 * u;
+          const c = 3 * m * u2;
+          const d = u2 * u;
+          px = a * bez.p1x + b * bez.c1x + c * bez.c2x + d * bez.p2x;
+          py = a * bez.p1y + b * bez.c1y + c * bez.c2y + d * bez.p2y;
+        }
+        const segLen = Math.hypot(px - _denseX[denseCount - 1], py - _denseY[denseCount - 1]);
+        if (segLen < 1e-4) continue;
+        totalLen += segLen;
+        _denseX[denseCount] = px;
+        _denseY[denseCount] = py;
+        _denseS[denseCount] = totalLen;
+        denseCount++;
+      }
+    }
+  }
+
+  if (denseCount < 2 || totalLen < 1e-3) return _wireSamples;
+
+  const baseCount = Math.floor(totalLen / stepPx) + 1;
+  const needEndCap = totalLen - (baseCount - 1) * stepPx > stepPx * 0.35;
+  const outCount = Math.max(2, baseCount + (needEndCap ? 1 : 0));
+  ensureSampleCapacity(outCount);
+
+  const sxArr = _wireSamples.x;
+  const syArr = _wireSamples.y;
+  const txArr = _wireSamples.tx;
+  const tyArr = _wireSamples.ty;
+  const nxArr = _wireSamples.nx;
+  const nyArr = _wireSamples.ny;
+  const sArr = _wireSamples.s;
+  const uArr = _wireSamples.u;
+
+  const invTotal = 1 / totalLen;
+  let di = 0;
+
+  for (let k = 0; k < outCount; k++) {
+    const targetS = (k === outCount - 1 && (needEndCap || outCount === 2))
+      ? totalLen
+      : Math.min(totalLen, k * stepPx);
+    while (di < denseCount - 2 && _denseS[di + 1] < targetS) {
+      di++;
+    }
+    const s0 = _denseS[di];
+    const s1 = _denseS[di + 1];
+    const span = s1 - s0;
+    const f = span > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / span)) : 0;
+    sxArr[k] = _denseX[di] + (_denseX[di + 1] - _denseX[di]) * f;
+    syArr[k] = _denseY[di] + (_denseY[di + 1] - _denseY[di]) * f;
+    sArr[k] = targetS;
+    uArr[k] = targetS * invTotal;
+  }
+
+  let lastTx = 1;
+  let lastTy = 0;
+  for (let k = 0; k < outCount; k++) {
+    const i0 = k === 0 ? 0 : k - 1;
+    const i1 = k === outCount - 1 ? outCount - 1 : k + 1;
+    const dx = sxArr[i1] - sxArr[i0];
+    const dy = syArr[i1] - syArr[i0];
+    const d = Math.hypot(dx, dy);
+    if (d > 1e-5) {
+      lastTx = dx / d;
+      lastTy = dy / d;
+    }
+    txArr[k] = lastTx;
+    tyArr[k] = lastTy;
+    nxArr[k] = -lastTy;
+    nyArr[k] = lastTx;
+  }
+
+  _wireSamples.count = outCount;
+  _wireSamples.totalLen = totalLen;
+  return _wireSamples;
 }
 
 function hitTestBeadPass(sx, sy, bones, tightOnly) {
@@ -603,17 +811,17 @@ function drawPinchRing(ctx, x, y, color, isActive) {
   // Dark contrast outer halo
   ctx.beginPath();
   ctx.arc(x, y, r + 1.5, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
-  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
+  ctx.lineWidth = 2.6;
   ctx.stroke();
 
   // Translucent tactile pinch ring
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fillStyle = isActive ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.28)';
+  ctx.fillStyle = isActive ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.3)';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = isActive ? 2.2 : 1.8;
+  ctx.lineWidth = isActive ? 2.2 : 1.85;
   ctx.stroke();
 
   // Center wire tint dot
@@ -624,12 +832,342 @@ function drawPinchRing(ctx, x, y, color, isActive) {
   ctx.restore();
 }
 
+function drawRootMetalPin(ctx, x, y, bendable) {
+  const r = bendable ? 3.8 : 3.4;
+  ctx.beginPath();
+  ctx.arc(x, y, r + 1.1, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.46)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#1e293b';
+  ctx.fill();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1.65;
+  ctx.stroke();
+
+  // Tiny metallic catchlight on the twisted eye-loop
+  ctx.beginPath();
+  ctx.arc(x - 1.0, y - 1.0, 0.95, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.fill();
+}
+
+function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActive = false, isHover = false, isDraft = false } = {}) {
+  const count = samples?.count || 0;
+  if (count < 2) return;
+
+  const hot = isActive || isHover;
+  const totalLen = samples.totalLen;
+  const sxArr = samples.x;
+  const syArr = samples.y;
+  const txArr = samples.tx;
+  const tyArr = samples.ty;
+  const nxArr = samples.nx;
+  const nyArr = samples.ny;
+  const sArr = samples.s;
+
+  const baseHalfLen = bendable ? (hot ? 8.4 : 7.2) : (hot ? 5.7 : 4.5);
+  const taperZone = bendable ? 7.5 : 5.5;
+  const halfPi = Math.PI * 0.5;
+  const twistFreq = 0.46;
+  const spacingEst = bendable ? 2.1 : 2.5;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  if (isDraft) {
+    ctx.globalAlpha = 0.88;
+  } else if (!bendable && !hot) {
+    ctx.globalAlpha = 0.86;
+  }
+
+  // Pass A — Soft dark contrast silhouette backing (flat strokes, ZERO shadowBlur)
+  ctx.save();
+  ctx.translate(0, 1.2);
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+  ctx.lineWidth = bendable ? (hot ? 7.0 : 6.0) : (hot ? 5.2 : 4.3);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const sx = sxArr[k];
+    const sy = syArr[k] + 1.15;
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    let endFan = 0;
+    if (s < taperZone) endFan = -0.34 * (1 - s / taperZone);
+    else if (totalLen - s < taperZone) endFan = 0.34 * (1 - (totalLen - s) / taperZone);
+
+    const spiralL = 0.5 + 0.5 * Math.sin(s * twistFreq);
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? 1 : -1;
+      const spiral = si === 0 ? spiralL : (1 - spiralL);
+      const hLen = bristleHash(k, side * 1.7 + 3.1);
+      const hAng = bristleHash(k, side * 2.9 + 7.3);
+      const lean = (hAng - 0.5) * 0.56 + endFan;
+      const c = Math.cos(lean);
+      const sn = Math.sin(lean);
+      const dx = side * nx * c + tx * sn;
+      const dy = side * ny * c + ty * sn;
+      const len = baseHalfLen * endTaper * (0.82 + 0.26 * spiral) * (0.90 + 0.20 * hLen) + 0.45;
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + dx * len, sy + dy * len);
+    }
+  }
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+  ctx.lineWidth = bendable ? 2.1 : 1.75;
+  ctx.stroke();
+
+  // Pass B — Dense velvety shadow bed & crisscrossed deep-tone bristles
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = palette.shadow;
+  ctx.lineWidth = bendable ? (hot ? 6.4 : 5.4) : (hot ? 4.4 : 3.6);
+  ctx.stroke();
+
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const sx = sxArr[k];
+    const sy = syArr[k];
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    let endFan = 0;
+    if (s < taperZone) endFan = -0.36 * (1 - s / taperZone);
+    else if (totalLen - s < taperZone) endFan = 0.36 * (1 - (totalLen - s) / taperZone);
+
+    const spiralL = 0.5 + 0.5 * Math.sin(s * twistFreq);
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? 1 : -1;
+      const spiral = si === 0 ? spiralL : (1 - spiralL);
+      const hLen = bristleHash(k, side * 4.3 + 11.7);
+      const hAng = bristleHash(k, side * 5.9 + 19.3);
+      const lean = (hAng - 0.5) * 0.64 + endFan;
+      const c = Math.cos(lean);
+      const sn = Math.sin(lean);
+      const dx = side * nx * c + tx * sn;
+      const dy = side * ny * c + ty * sn;
+      const len = baseHalfLen * endTaper * (0.90 + 0.16 * (1 - spiral)) * (0.88 + 0.24 * hLen);
+      const ox = sx - side * nx * 0.5;
+      const oy = sy - side * ny * 0.5;
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(sx + dx * len, sy + dy * len);
+    }
+  }
+  ctx.strokeStyle = palette.shadow;
+  ctx.lineWidth = bendable ? 1.75 : 1.45;
+  ctx.stroke();
+
+  // Pass C — Main rich chenille plush fuzz (organically offset along tangent for velvety fullness)
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = palette.base;
+  ctx.lineWidth = bendable ? (hot ? 4.8 : 4.0) : (hot ? 3.2 : 2.6);
+  ctx.stroke();
+
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+    const hShift = bristleHash(k, 13.7);
+    const tShift = (k > 0 && k < count - 1) ? ((hShift - 0.5) * spacingEst * 0.9) : 0;
+    const sx = sxArr[k] + tx * tShift;
+    const sy = syArr[k] + ty * tShift;
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    let endFan = 0;
+    if (s < taperZone) endFan = -0.34 * (1 - s / taperZone);
+    else if (totalLen - s < taperZone) endFan = 0.34 * (1 - (totalLen - s) / taperZone);
+
+    const spiralL = 0.5 + 0.5 * Math.sin(s * twistFreq);
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? 1 : -1;
+      const spiral = si === 0 ? spiralL : (1 - spiralL);
+      const hLen = bristleHash(k, side * 1.7 + 3.1);
+      const hAng = bristleHash(k, side * 2.9 + 7.3);
+      const lean = (hAng - 0.5) * 0.56 + endFan;
+      const c = Math.cos(lean);
+      const sn = Math.sin(lean);
+      const dx = side * nx * c + tx * sn;
+      const dy = side * ny * c + ty * sn;
+      const len = baseHalfLen * endTaper * (0.78 + 0.30 * spiral) * (0.88 + 0.24 * hLen);
+      const ox = sx - side * nx * 0.45;
+      const oy = sy - side * ny * 0.45;
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(sx + dx * len, sy + dy * len);
+    }
+  }
+  ctx.strokeStyle = palette.base;
+  ctx.lineWidth = bendable ? 1.85 : 1.5;
+  ctx.stroke();
+
+  // Pass D1 — Outer twisted spiral highlight tufts catching studio light (anti-phase L/R helix)
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const sx = sxArr[k];
+    const sy = syArr[k];
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    let endFan = 0;
+    if (s < taperZone) endFan = -0.30 * (1 - s / taperZone);
+    else if (totalLen - s < taperZone) endFan = 0.30 * (1 - (totalLen - s) / taperZone);
+
+    const spiralL = 0.5 + 0.5 * Math.sin(s * twistFreq);
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? 1 : -1;
+      const spiral = si === 0 ? spiralL : (1 - spiralL);
+      if (spiral <= 0.22) continue;
+      const ridge = (spiral - 0.22) / 0.78;
+      const hLen = bristleHash(k, side * 6.7 + 23.9);
+      const hAng = bristleHash(k, side * 8.1 + 31.3);
+      const lean = 0.24 * side + (hAng - 0.5) * 0.30 + endFan;
+      const c = Math.cos(lean);
+      const sn = Math.sin(lean);
+      const dx = side * nx * c + tx * sn;
+      const dy = side * ny * c + ty * sn;
+      const r0 = 0.75;
+      const len = baseHalfLen * endTaper * (0.42 + 0.62 * ridge) * (0.90 + 0.18 * hLen);
+      ctx.moveTo(sx + dx * r0, sy + dy * r0);
+      ctx.lineTo(sx + dx * len, sy + dy * len);
+    }
+  }
+  ctx.strokeStyle = palette.light;
+  ctx.lineWidth = bendable ? 1.45 : 1.15;
+  ctx.stroke();
+
+  // Pass E — Recessed twisted metallic silver wire core peeking through the exact center spline
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.56)';
+  ctx.lineWidth = bendable ? 1.7 : 1.35;
+  ctx.stroke();
+
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.86)';
+  ctx.lineWidth = bendable ? 1.05 : 0.85;
+  ctx.stroke();
+
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = bendable ? 0.95 : 0.78;
+  ctx.setLineDash([2.2, 2.8]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Pass D2a — Woven spiral chenille yarn crossing diagonally OVER the wire core on twist ridges
+  // so the silver wire authentically peeks between fuzzy twisted puffs rather than sitting on top
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const sx = sxArr[k];
+    const sy = syArr[k];
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+
+    const twistWave = Math.sin(s * twistFreq);
+    if (twistWave <= 0.25) continue;
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    const ridge = (twistWave - 0.25) / 0.75;
+    const hAng = bristleHash(k, 41.3);
+    const hLen = bristleHash(k, 53.1);
+    const lean = 0.34 + (hAng - 0.5) * 0.24;
+    const c = Math.cos(lean);
+    const sn = Math.sin(lean);
+    const dx = nx * c + tx * sn;
+    const dy = ny * c + ty * sn;
+    const spanA = baseHalfLen * endTaper * (0.28 + 0.22 * ridge) * (0.9 + 0.16 * hLen);
+    const spanB = baseHalfLen * endTaper * (0.48 + 0.34 * ridge) * (0.9 + 0.16 * hLen);
+    ctx.moveTo(sx - dx * spanA, sy - dy * spanA);
+    ctx.lineTo(sx + dx * spanB, sy + dy * spanB);
+  }
+  ctx.strokeStyle = palette.light;
+  ctx.lineWidth = bendable ? 1.38 : 1.05;
+  ctx.stroke();
+
+  // Pass D2b — Soft luminous tip glints on peak spiral twist crests
+  ctx.beginPath();
+  for (let k = 0; k < count; k++) {
+    const sx = sxArr[k];
+    const sy = syArr[k];
+    const tx = txArr[k];
+    const ty = tyArr[k];
+    const nx = nxArr[k];
+    const ny = nyArr[k];
+    const s = sArr[k];
+
+    const dEnd = Math.min(s, totalLen - s);
+    const endTaper = dEnd < taperZone ? (0.35 + 0.65 * Math.sin((dEnd / taperZone) * halfPi)) : 1;
+    let endFan = 0;
+    if (s < taperZone) endFan = -0.30 * (1 - s / taperZone);
+    else if (totalLen - s < taperZone) endFan = 0.30 * (1 - (totalLen - s) / taperZone);
+
+    const spiralL = 0.5 + 0.5 * Math.sin(s * twistFreq);
+
+    for (let si = 0; si < 2; si++) {
+      const side = si === 0 ? 1 : -1;
+      const spiral = si === 0 ? spiralL : (1 - spiralL);
+      if (spiral <= 0.58) continue;
+      const peak = (spiral - 0.58) / 0.42;
+      const ridge = (spiral - 0.22) / 0.78;
+      const hLen = bristleHash(k, side * 6.7 + 23.9);
+      const hAng = bristleHash(k, side * 8.1 + 31.3);
+      const lean = 0.24 * side + (hAng - 0.5) * 0.24 + endFan;
+      const c = Math.cos(lean);
+      const sn = Math.sin(lean);
+      const dx = side * nx * c + tx * sn;
+      const dy = side * ny * c + ty * sn;
+      const fullLen = baseHalfLen * endTaper * (0.42 + 0.62 * ridge) * (0.90 + 0.18 * hLen);
+      const rStart = fullLen * 0.36;
+      const rEnd = fullLen * (0.82 + 0.18 * peak);
+      ctx.moveTo(sx + dx * rStart, sy + dy * rStart);
+      ctx.lineTo(sx + dx * rEnd, sy + dy * rEnd);
+    }
+  }
+  ctx.strokeStyle = palette.tip;
+  ctx.lineWidth = bendable ? 1.15 : 0.92;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   const nodes = getBoneScreenNodes(b);
   if (!nodes) return;
   const kind = b.kind;
   const bendable = isBendableWire(kind);
-  const color = BONE_COLORS[kind] || BONE_COLORS.bone;
+  const palette = PIPE_PALETTES[kind] || PIPE_PALETTES.bone;
+  const color = palette.base;
   const hot = isActive || isHover;
   const lastIdx = nodes.length - 1;
 
@@ -637,81 +1175,75 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // 1. Soft dark contrast halo (flat stroke, zero shadowBlur for 60fps on iPad Mini)
-  traceWireSpline(ctx, nodes);
-  ctx.setLineDash([]);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.56)';
-  ctx.lineWidth = bendable ? (hot ? 9 : 7.5) : (hot ? 7.2 : 5.8);
-  ctx.stroke();
+  // Fuzzy craft chenille pipe-cleaner body along exact arc-length resampled spline
+  const samples = sampleWireCurve(nodes, bendable ? 2.1 : 2.5);
+  drawPipeCleaner(ctx, nodes, samples, palette, { bendable, isActive, isHover, isDraft: false });
 
-  // 2. Vibrant pipe-cleaner wire body
-  traceWireSpline(ctx, nodes);
-  ctx.strokeStyle = color;
-  ctx.globalAlpha = isActive ? 1 : isHover ? 0.96 : (bendable ? 0.9 : 0.78);
-  ctx.lineWidth = bendable ? (hot ? 5.2 : 4.2) : (hot ? 4 : 3);
-  ctx.stroke();
-
-  // 3. Delicate chenille / twisted-wire ribbing along the exact same spline
-  traceWireSpline(ctx, nodes);
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = bendable ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.3)';
-  ctx.lineWidth = bendable ? 2.4 : 1.7;
-  ctx.setLineDash([2.5, 4.5]);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Root anchor pin at nodes[0]
+  // Root anchor twisted-wire metal eye-loop / pin at nodes[0]
   const root = nodes[0];
-  const rootR = bendable ? 4.5 : 4.2;
-  ctx.beginPath();
-  ctx.arc(root.x, root.y, rootR, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-  ctx.fill();
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(root.x, root.y, 1.8, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
+  drawRootMetalPin(ctx, root.x, root.y, bendable);
 
-  // Soft bend beads along every interior node 1 .. M-2
+  // Clean interior bend rings along nodes 1 .. M-2 (compact at rest so fuzz shines; blooms on hover/drag)
   if (bendable && lastIdx >= 2) {
     for (let m = 1; m < lastIdx; m++) {
       const p = nodes[m];
       const beadHot =
         (isActive && activeBoneHit?.hitKind === 'bead' && activeBoneHit.nodeIndex === m) ||
         (isHover && hoverBoneHit?.hitKind === 'bead' && hoverBoneHit.nodeIndex === m);
-      const beadR = beadHot ? 7.5 : (hot ? 6.6 : 5.5);
-
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, beadR + 1.3, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, beadR, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = beadHot ? 2.3 : 1.8;
-      ctx.stroke();
 
       if (beadHot) {
+        const beadR = 7;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, beadR + 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, beadR, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.3;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2.1, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      } else {
+        const ringR = hot ? 4.0 : 3.6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, ringR + 1.1, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.fill();
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 1.65;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.45, 0, Math.PI * 2);
+        ctx.fillStyle = color;
         ctx.fill();
       }
     }
   }
 
-  // Tip grab bead at nodes[M-1]
+  // Tip grab bead at nodes[M-1] (compact at rest so plush chenille tip shows through; blooms cleanly on hover/drag)
   const tip = nodes[lastIdx];
-  const tipR = bendable ? (hot ? 9.5 : 7.5) : (hot ? 8.5 : 7);
+  const tipHot =
+    (isActive && (!activeBoneHit || (activeBoneHit.hitKind === 'bead' && activeBoneHit.nodeIndex === lastIdx))) ||
+    (isHover && (!hoverBoneHit || (hoverBoneHit.hitKind === 'bead' && hoverBoneHit.nodeIndex === lastIdx)));
+  const tipR = bendable ? (tipHot ? 8.5 : 5.5) : (tipHot ? 7.8 : 5.0);
+
   ctx.beginPath();
-  ctx.arc(tip.x, tip.y, tipR + 1.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+  ctx.arc(tip.x, tip.y, tipR + 1.4, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
   ctx.fill();
 
   ctx.beginPath();
@@ -719,13 +1251,20 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = isActive ? 2.6 : 2.1;
+  ctx.lineWidth = tipHot ? 2.4 : 1.9;
   ctx.stroke();
 
-  ctx.beginPath();
-  ctx.arc(tip.x, tip.y, hot ? 2.8 : 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
+  if (tipHot) {
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 1.55, 0, Math.PI * 2);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fill();
+  }
 
   // Tactile pinch ring when hovering or dragging directly on a wire segment between beads
   if (bendable) {
@@ -827,50 +1366,42 @@ function drawBoneDraft(ctx, draft, cssW, cssH) {
     nodes = [{ x: x0, y: y0 }, { x: x1, y: y1 }];
   }
 
-  const color = BONE_COLORS.bone;
+  const palette = PIPE_PALETTES.bone;
+  const color = palette.base;
   const first = nodes[0];
   const last = nodes[nodes.length - 1];
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.setLineDash([7, 5]);
 
-  traceWireSpline(ctx, nodes);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.56)';
-  ctx.lineWidth = 7.5;
-  ctx.stroke();
+  const samples = sampleWireCurve(nodes, 2.1);
+  drawPipeCleaner(ctx, nodes, samples, palette, { bendable: true, isActive: true, isHover: false, isDraft: true });
 
-  traceWireSpline(ctx, nodes);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 4.2;
-  ctx.stroke();
+  // Root anchor metal eye-loop
+  ctx.globalAlpha = 0.92;
+  drawRootMetalPin(ctx, first.x, first.y, true);
 
-  ctx.setLineDash([2.5, 4.5]);
-  traceWireSpline(ctx, nodes);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Root anchor pin
+  // Subtle tip grab bead
   ctx.beginPath();
-  ctx.arc(first.x, first.y, 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+  ctx.arc(last.x, last.y, 7.2, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
   ctx.fill();
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
 
-  // Tip grab bead
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 7, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 5.8, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 2;
   ctx.stroke();
 
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 1.7, 0, Math.PI * 2);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
   const [px, py] = clampPillPos(last.x, last.y - 24, cssW, cssH, 48, 18);
   drawPill(ctx, 'New wire', px, py, 'rgba(15, 23, 42, 0.88)', '#ffffff');
   ctx.restore();
