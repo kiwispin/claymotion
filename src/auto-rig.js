@@ -829,12 +829,20 @@ export function analyzeSilhouetteBones(ops, options = {}) {
     const shoulderMaxAdvance = Math.floor(coords.length * 0.45);
     const shoulderTargetR = Math.min(coreRoot[2] * 0.78, rCore * 0.48);
     const minLenAfterShift = Math.max(0.16 * span, 0.45 * rCore);
+    const chordHitsOutside = (cand) => {
+      for (const t of [0.4, 0.55]) {
+        const cx = cand[0] + (tipPt[0] - cand[0]) * t;
+        const cy = cand[1] + (tipPt[1] - cand[1]) * t;
+        if (!pointInPolygon(cx, cy, bodyPoly)) return true;
+      }
+      return false;
+    };
     for (let i = coords.length - 1; i >= Math.max(tipIdxInCoords + 2, coords.length - 1 - shoulderMaxAdvance); i--) {
       const cand = coords[i];
       const segLen = Math.hypot(tipPt[0] - cand[0], tipPt[1] - cand[1]);
       if (segLen < minLenAfterShift) break;
       rootIdxInCoords = i;
-      if (cand[2] <= shoulderTargetR) break;
+      if (cand[2] <= shoulderTargetR && !chordHitsOutside(cand)) break;
     }
     const rootPt = coords[rootIdxInCoords];
 

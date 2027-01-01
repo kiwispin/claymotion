@@ -1,8 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeSilhouetteBones } from '../src/auto-rig.js';
-import { STARTER_CAT_SKETCH, sketchToActorOps } from '../src/models.js';
+import { STARTER_CAT_SKETCH, STARTER_CAT_BONES, sketchToActorOps } from '../src/models.js';
 import { SKETCHES } from '../src/clay/sketches.js';
+import { doodle } from '../src/clay/claydoodle.js';
 
 function getLocalBodyPoly(ops) {
   const body = ops[0].stroke;
@@ -188,5 +189,187 @@ describe('analyzeSilhouetteBones', () => {
     const star = SKETCHES.find((s) => s.name === 'a star');
     const capped = analyzeSilhouetteBones(sketchToActorOps(star.lines, { height: 1.4 }), { maxBones: 3 });
     assert.equal(capped.length, 3);
+  });
+});
+
+function nearestCoarseVert(body, qx, qy) {
+  const base = body.base;
+  const n0 = body.mesh.geometry.split ? body.mesh.geometry.split.from : base.length / 3;
+  let best = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i < n0; i++) {
+    const dx = base[i * 3] - qx;
+    const dy = base[i * 3 + 1] - qy;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = i;
+    }
+  }
+  return best;
+}
+
+describe('rigid-limb branch skinning', () => {
+  it('rotates Clay Cat curved Tail rigidly (both starter and auto-rigged) without fan stretching or torso drift', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const autoBones = analyzeSilhouetteBones(catOps);
+    const legacyAutoBones = [
+      { id: 'auto-tail', name: 'Tail', root: [0.08, 0.544], tip: [0.57, 0.943], radius: 0.153 },
+      ...autoBones.filter((b) => b.id !== 'auto-tail')
+    ];
+
+    const configs = [
+      { label: 'STARTER_CAT_BONES', bones: STARTER_CAT_BONES, tailId: 'tail' },
+      { label: 'AUTO_BONES', bones: autoBones, tailId: 'auto-tail' },
+      { label: 'LEGACY_AUTO_BONES', bones: legacyAutoBones, tailId: 'auto-tail' }
+    ];
+
+    for (const cfg of configs) {
+      const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+      d.setBones(cfg.bones);
+
+      const vTip = nearestCoarseVert(d.body, 0.55, 0.92);
+      const vTopMid = nearestCoarseVert(d.body, 0.41, 0.78);
+      const vBotMid = nearestCoarseVert(d.body, 0.53, 0.63);
+      const vLowerBelly = nearestCoarseVert(d.body, 0.42, 0.52);
+      const vTorso = nearestCoarseVert(d.body, -0.18, 0.65);
+      const vCheek = nearestCoarseVert(d.body, 0.10, 0.80);
+      const vRightEye = nearestCoarseVert(d.body, -0.062, 0.978);
+      const vRightLeg = nearestCoarseVert(d.body, 0.06, 0.15);
+      const pos = d.body.mesh.geometry.attributes.position.array;
+      const dist2 = (a, b) => Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1]);
+
+      d.pose({ joints: {} });
+      const w0 = dist2(vTopMid, vBotMid);
+      const tipElbow0 = dist2(vTip, vBotMid);
+      const tipLower0 = dist2(vTip, vLowerBelly);
+      const torso0 = [pos[vTorso * 3], pos[vTorso * 3 + 1]];
+      const cheek0 = [pos[vCheek * 3], pos[vCheek * 3 + 1]];
+      const eye0 = [pos[vRightEye * 3], pos[vRightEye * 3 + 1]];
+      const leg0 = [pos[vRightLeg * 3], pos[vRightLeg * 3 + 1]];
+
+      const tailBone = d.bones.find((b) => b.id === cfg.tailId);
+      const vBoneTip = nearestCoarseVert(d.body, tailBone.tip[0], tailBone.tip[1]);
+
+      for (const ang of [0.85, -0.85]) {
+        d.pose({ joints: { [`bone:${cfg.tailId}`]: ang } });
+        const w1 = dist2(vTopMid, vBotMid);
+        const tipElbow1 = dist2(vTip, vBotMid);
+        const tipLower1 = dist2(vTip, vLowerBelly);
+
+        assert.ok(
+          Math.abs(w1 / w0 - 1) < 0.08,
+          `${cfg.label} ang=${ang}: tail thickness drifted ${((w1 / w0 - 1) * 100).toFixed(2)}%`
+        );
+        assert.ok(
+          Math.abs(tipElbow1 / tipElbow0 - 1) < 0.08,
+          `${cfg.label} ang=${ang}: tip-to-elbow drifted ${((tipElbow1 / tipElbow0 - 1) * 100).toFixed(2)}%`
+        );
+        assert.ok(
+          Math.abs(tipLower1 / tipLower0 - 1) < 0.08,
+          `${cfg.label} ang=${ang}: tip-to-lower-belly drifted ${((tipLower1 / tipLower0 - 1) * 100).toFixed(2)}%`
+        );
+
+        assert.ok(Math.hypot(pos[vTorso * 3] - torso0[0], pos[vTorso * 3 + 1] - torso0[1]) < 1e-3, `${cfg.label}: torso moved`);
+        assert.ok(Math.hypot(pos[vCheek * 3] - cheek0[0], pos[vCheek * 3 + 1] - cheek0[1]) < 1e-3, `${cfg.label}: cheek moved`);
+        assert.ok(Math.hypot(pos[vRightEye * 3] - eye0[0], pos[vRightEye * 3 + 1] - eye0[1]) < 1e-3, `${cfg.label}: eye area moved`);
+        assert.ok(Math.hypot(pos[vRightLeg * 3] - leg0[0], pos[vRightLeg * 3 + 1] - leg0[1]) < 1e-3, `${cfg.label}: right leg moved`);
+
+        // Green rig tip handle stays glued to rotated clay tail tip
+        const skel = d.getSkeleton().find((s) => s.id === `bone:${cfg.tailId}`);
+        assert.ok(skel, `${cfg.label}: missing skeleton bone`);
+        const skelGap = Math.hypot(pos[vBoneTip * 3] - skel.tip[0], pos[vBoneTip * 3 + 1] - skel.tip[1]);
+        assert.ok(skelGap < 0.03, `${cfg.label}: skeleton tip gap ${skelGap.toFixed(4)} too large`);
+      }
+      d.dispose();
+    }
+  });
+
+  it('isolates Cat legs/ears and preserves synthetic Person arm width without cross-limb bleed', () => {
+    const person = [
+      [42, 8], [50, 4], [58, 8], [60, 18], [56, 26], [62, 30], [88, 32], [90, 40], [64, 42],
+      [64, 60], [66, 95], [56, 95], [52, 66], [48, 66], [44, 95], [34, 95], [36, 60],
+      [36, 42], [10, 40], [12, 32], [38, 30], [44, 26], [40, 18], [42, 8]
+    ];
+    const ops = sketchToActorOps([person], { height: 1.5 });
+    const bones = analyzeSilhouetteBones(ops);
+    const d = doodle([{ points: ops[0].stroke, color: 0x3b84cc }], { seed: 7, eyes: false });
+    d.setBones(bones);
+
+    const tipVerts = bones.map((b) => nearestCoarseVert(d.body, b.tip[0], b.tip[1]));
+    for (let bi = 0; bi < bones.length; bi++) {
+      const bw = d.body.boneWeights[bi];
+      assert.ok(bw[tipVerts[bi]] > 0.98, `${bones[bi].name} tip weight ${bw[tipVerts[bi]]} must be ~1.0`);
+      for (let oj = 0; oj < bones.length; oj++) {
+        if (oj === bi) continue;
+        assert.equal(bw[tipVerts[oj]], 0, `${bones[bi].name} bled onto ${bones[oj].name} tip`);
+      }
+    }
+
+    // Verify right arm rotates rigidly without pinching/ballooning
+    const rightArm = bones.find((b) => b.name === 'Right arm');
+    const vArmUpper = nearestCoarseVert(d.body, 0.42, 0.93);
+    const vArmLower = nearestCoarseVert(d.body, 0.42, 0.80);
+    const pos = d.body.mesh.geometry.attributes.position.array;
+    const dist2 = (a, b) => Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1]);
+    d.pose({ joints: {} });
+    const armW0 = dist2(vArmUpper, vArmLower);
+    d.pose({ joints: { [`bone:${rightArm.id}`]: 0.85 } });
+    const armW1 = dist2(vArmUpper, vArmLower);
+    assert.ok(Math.abs(armW1 / armW0 - 1) < 0.08, `Person Right arm width drifted ${((armW1 / armW0 - 1) * 100).toFixed(2)}%`);
+    d.dispose();
+  });
+
+  it('rotates a pulled left arm (pull:0) rigidly with zero bleed onto Clay Cat left ear or eye (including fast 2-point pulls)', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const pullCases = [
+      { label: 'multi-point pull', path: [[-0.22, 0.62], [-0.52, 0.72], [-0.78, 0.80]] },
+      { label: 'fast 2-point pull', path: [[-0.22, 0.70], [-0.78, 0.80]] }
+    ];
+
+    for (const tc of pullCases) {
+      const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+      d.pull(tc.path, true);
+      d.setBones(analyzeSilhouetteBones([...catOps, { limb: tc.path }]));
+
+      // Shoulder attach should sit near the left body rim (not deep inside the chest/mouth)
+      assert.ok(d.pulls[0].attach[0] < -0.45, `${tc.label}: attach ${JSON.stringify(d.pulls[0].attach)} too deep in torso`);
+
+      const pw = d.body.pullJointWeights[0];
+      const vArmTip = nearestCoarseVert(d.body, -0.78, 0.80);
+      const vArmTop = nearestCoarseVert(d.body, -0.78, 0.86);
+      const vArmBot = nearestCoarseVert(d.body, -0.78, 0.70);
+      const vLeftEarBase = nearestCoarseVert(d.body, -0.612, 0.953);
+      const vLeftEarTip = nearestCoarseVert(d.body, -0.536, 1.215);
+      const vLeftEye = nearestCoarseVert(d.body, -0.343, 0.984);
+
+      assert.ok(pw[vArmTip] > 0.98, `${tc.label}: pulled arm tip weight ${pw[vArmTip]} must be ~1.0`);
+      assert.ok(pw[vLeftEarBase] < 0.02, `${tc.label}: pulled arm bled onto left ear base (w=${pw[vLeftEarBase]})`);
+      assert.equal(pw[vLeftEarTip], 0, `${tc.label}: pulled arm bled onto left ear tip (w=${pw[vLeftEarTip]})`);
+      assert.equal(pw[vLeftEye], 0, `${tc.label}: pulled arm bled onto left eye (w=${pw[vLeftEye]})`);
+
+      const pos = d.body.mesh.geometry.attributes.position.array;
+      const dist2 = (a, b) => Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1]);
+      d.pose({ joints: {} });
+      const w0 = dist2(vArmTop, vArmBot);
+      const earBase0 = [pos[vLeftEarBase * 3], pos[vLeftEarBase * 3 + 1]];
+      const earTip0 = [pos[vLeftEarTip * 3], pos[vLeftEarTip * 3 + 1]];
+      const eye0 = [pos[vLeftEye * 3], pos[vLeftEye * 3 + 1]];
+
+      for (const ang of [0.75, -0.75]) {
+        d.pose({ joints: { 'pull:0': ang } });
+        const w1 = dist2(vArmTop, vArmBot);
+        assert.ok(Math.abs(w1 / w0 - 1) < 0.05, `${tc.label}: pulled arm width drifted ${((w1 / w0 - 1) * 100).toFixed(2)}% at ang=${ang}`);
+        assert.ok(Math.hypot(pos[vLeftEarBase * 3] - earBase0[0], pos[vLeftEarBase * 3 + 1] - earBase0[1]) < 1e-3, `${tc.label}: left ear base moved`);
+        assert.ok(Math.hypot(pos[vLeftEarTip * 3] - earTip0[0], pos[vLeftEarTip * 3 + 1] - earTip0[1]) < 1e-3, `${tc.label}: left ear tip moved`);
+        assert.ok(Math.hypot(pos[vLeftEye * 3] - eye0[0], pos[vLeftEye * 3 + 1] - eye0[1]) < 1e-3, `${tc.label}: left eye moved`);
+
+        const skel = d.getSkeleton().find((s) => s.id === 'pull:0');
+        assert.ok(skel, `${tc.label}: missing pull:0 skeleton entry`);
+        const skelGap = Math.hypot(pos[vArmTip * 3] - skel.tip[0], pos[vArmTip * 3 + 1] - skel.tip[1]);
+        assert.ok(skelGap < 0.03, `${tc.label}: pull:0 skeleton tip gap ${skelGap.toFixed(4)} too large`);
+      }
+      d.dispose();
+    }
   });
 });
