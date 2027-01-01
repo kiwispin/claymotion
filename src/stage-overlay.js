@@ -806,13 +806,13 @@ function evalNodeCurvePoint(nodes, segIndex, segT) {
 }
 
 function drawPinchRing(ctx, x, y, color, isActive) {
-  const r = isActive ? 7 : 6;
+  const r = isActive ? 5.6 : 4.8;
   ctx.save();
   // Dark contrast outer halo
   ctx.beginPath();
-  ctx.arc(x, y, r + 1.5, 0, Math.PI * 2);
+  ctx.arc(x, y, r + 1.1, 0, Math.PI * 2);
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
-  ctx.lineWidth = 2.6;
+  ctx.lineWidth = 2.0;
   ctx.stroke();
 
   // Translucent tactile pinch ring
@@ -821,21 +821,21 @@ function drawPinchRing(ctx, x, y, color, isActive) {
   ctx.fillStyle = isActive ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.3)';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = isActive ? 2.2 : 1.85;
+  ctx.lineWidth = isActive ? 1.8 : 1.5;
   ctx.stroke();
 
   // Center wire tint dot
   ctx.beginPath();
-  ctx.arc(x, y, isActive ? 2.6 : 2.1, 0, Math.PI * 2);
+  ctx.arc(x, y, isActive ? 2.1 : 1.7, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.restore();
 }
 
 function drawRootMetalPin(ctx, x, y, bendable) {
-  const r = bendable ? 3.8 : 3.4;
+  const r = bendable ? 2.6 : 2.2;
   ctx.beginPath();
-  ctx.arc(x, y, r + 1.1, 0, Math.PI * 2);
+  ctx.arc(x, y, r + 0.85, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.46)';
   ctx.fill();
 
@@ -844,12 +844,12 @@ function drawRootMetalPin(ctx, x, y, bendable) {
   ctx.fillStyle = '#1e293b';
   ctx.fill();
   ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 1.65;
+  ctx.lineWidth = 1.25;
   ctx.stroke();
 
   // Tiny metallic catchlight on the twisted eye-loop
   ctx.beginPath();
-  ctx.arc(x - 1.0, y - 1.0, 0.95, 0, Math.PI * 2);
+  ctx.arc(x - 0.7, y - 0.7, 0.65, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
   ctx.fill();
 }
@@ -868,11 +868,11 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
   const nyArr = samples.ny;
   const sArr = samples.s;
 
-  const baseHalfLen = bendable ? (hot ? 8.4 : 7.2) : (hot ? 5.7 : 4.5);
-  const taperZone = bendable ? 7.5 : 5.5;
+  const baseHalfLen = bendable ? (hot ? 4.7 : 3.8) : (hot ? 3.2 : 2.5);
+  const taperZone = bendable ? 4.5 : 3.5;
   const halfPi = Math.PI * 0.5;
-  const twistFreq = 0.46;
-  const spacingEst = bendable ? 2.1 : 2.5;
+  const twistFreq = 0.62;
+  const spacingEst = bendable ? 1.8 : 2.1;
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -881,22 +881,22 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
   if (isDraft) {
     ctx.globalAlpha = 0.88;
   } else if (!bendable && !hot) {
-    ctx.globalAlpha = 0.86;
+    ctx.globalAlpha = 0.72;
   }
 
   // Pass A — Soft dark contrast silhouette backing (flat strokes, ZERO shadowBlur)
   ctx.save();
-  ctx.translate(0, 1.2);
+  ctx.translate(0, 0.8);
   traceWireSpline(ctx, nodes);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
-  ctx.lineWidth = bendable ? (hot ? 7.0 : 6.0) : (hot ? 5.2 : 4.3);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.30)';
+  ctx.lineWidth = bendable ? (hot ? 4.0 : 3.3) : (hot ? 2.8 : 2.2);
   ctx.stroke();
   ctx.restore();
 
   ctx.beginPath();
   for (let k = 0; k < count; k++) {
     const sx = sxArr[k];
-    const sy = syArr[k] + 1.15;
+    const sy = syArr[k] + 0.8;
     const tx = txArr[k];
     const ty = tyArr[k];
     const nx = nxArr[k];
@@ -921,19 +921,19 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
       const sn = Math.sin(lean);
       const dx = side * nx * c + tx * sn;
       const dy = side * ny * c + ty * sn;
-      const len = baseHalfLen * endTaper * (0.82 + 0.26 * spiral) * (0.90 + 0.20 * hLen) + 0.45;
+      const len = baseHalfLen * endTaper * (0.82 + 0.26 * spiral) * (0.90 + 0.20 * hLen) + 0.3;
       ctx.moveTo(sx, sy);
       ctx.lineTo(sx + dx * len, sy + dy * len);
     }
   }
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
-  ctx.lineWidth = bendable ? 2.1 : 1.75;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+  ctx.lineWidth = bendable ? 1.35 : 1.1;
   ctx.stroke();
 
   // Pass B — Dense velvety shadow bed & crisscrossed deep-tone bristles
   traceWireSpline(ctx, nodes);
   ctx.strokeStyle = palette.shadow;
-  ctx.lineWidth = bendable ? (hot ? 6.4 : 5.4) : (hot ? 4.4 : 3.6);
+  ctx.lineWidth = bendable ? (hot ? 3.5 : 2.9) : (hot ? 2.4 : 1.9);
   ctx.stroke();
 
   ctx.beginPath();
@@ -965,20 +965,20 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
       const dx = side * nx * c + tx * sn;
       const dy = side * ny * c + ty * sn;
       const len = baseHalfLen * endTaper * (0.90 + 0.16 * (1 - spiral)) * (0.88 + 0.24 * hLen);
-      const ox = sx - side * nx * 0.5;
-      const oy = sy - side * ny * 0.5;
+      const ox = sx - side * nx * 0.3;
+      const oy = sy - side * ny * 0.3;
       ctx.moveTo(ox, oy);
       ctx.lineTo(sx + dx * len, sy + dy * len);
     }
   }
   ctx.strokeStyle = palette.shadow;
-  ctx.lineWidth = bendable ? 1.75 : 1.45;
+  ctx.lineWidth = bendable ? 1.15 : 0.92;
   ctx.stroke();
 
   // Pass C — Main rich chenille plush fuzz (organically offset along tangent for velvety fullness)
   traceWireSpline(ctx, nodes);
   ctx.strokeStyle = palette.base;
-  ctx.lineWidth = bendable ? (hot ? 4.8 : 4.0) : (hot ? 3.2 : 2.6);
+  ctx.lineWidth = bendable ? (hot ? 2.6 : 2.1) : (hot ? 1.8 : 1.4);
   ctx.stroke();
 
   ctx.beginPath();
@@ -1012,14 +1012,14 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
       const dx = side * nx * c + tx * sn;
       const dy = side * ny * c + ty * sn;
       const len = baseHalfLen * endTaper * (0.78 + 0.30 * spiral) * (0.88 + 0.24 * hLen);
-      const ox = sx - side * nx * 0.45;
-      const oy = sy - side * ny * 0.45;
+      const ox = sx - side * nx * 0.25;
+      const oy = sy - side * ny * 0.25;
       ctx.moveTo(ox, oy);
       ctx.lineTo(sx + dx * len, sy + dy * len);
     }
   }
   ctx.strokeStyle = palette.base;
-  ctx.lineWidth = bendable ? 1.85 : 1.5;
+  ctx.lineWidth = bendable ? 1.2 : 0.96;
   ctx.stroke();
 
   // Pass D1 — Outer twisted spiral highlight tufts catching studio light (anti-phase L/R helix)
@@ -1053,31 +1053,31 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
       const sn = Math.sin(lean);
       const dx = side * nx * c + tx * sn;
       const dy = side * ny * c + ty * sn;
-      const r0 = 0.75;
+      const r0 = 0.45;
       const len = baseHalfLen * endTaper * (0.42 + 0.62 * ridge) * (0.90 + 0.18 * hLen);
       ctx.moveTo(sx + dx * r0, sy + dy * r0);
       ctx.lineTo(sx + dx * len, sy + dy * len);
     }
   }
   ctx.strokeStyle = palette.light;
-  ctx.lineWidth = bendable ? 1.45 : 1.15;
+  ctx.lineWidth = bendable ? 0.95 : 0.76;
   ctx.stroke();
 
   // Pass E — Recessed twisted metallic silver wire core peeking through the exact center spline
   traceWireSpline(ctx, nodes);
   ctx.strokeStyle = 'rgba(30, 41, 59, 0.56)';
-  ctx.lineWidth = bendable ? 1.7 : 1.35;
+  ctx.lineWidth = bendable ? 1.15 : 0.9;
   ctx.stroke();
 
   traceWireSpline(ctx, nodes);
   ctx.strokeStyle = 'rgba(226, 232, 240, 0.86)';
-  ctx.lineWidth = bendable ? 1.05 : 0.85;
+  ctx.lineWidth = bendable ? 0.72 : 0.58;
   ctx.stroke();
 
   traceWireSpline(ctx, nodes);
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-  ctx.lineWidth = bendable ? 0.95 : 0.78;
-  ctx.setLineDash([2.2, 2.8]);
+  ctx.lineWidth = bendable ? 0.65 : 0.52;
+  ctx.setLineDash([1.7, 2.1]);
   ctx.stroke();
   ctx.setLineDash([]);
 
@@ -1112,7 +1112,7 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
     ctx.lineTo(sx + dx * spanB, sy + dy * spanB);
   }
   ctx.strokeStyle = palette.light;
-  ctx.lineWidth = bendable ? 1.38 : 1.05;
+  ctx.lineWidth = bendable ? 0.92 : 0.72;
   ctx.stroke();
 
   // Pass D2b — Soft luminous tip glints on peak spiral twist crests
@@ -1155,7 +1155,7 @@ function drawPipeCleaner(ctx, nodes, samples, palette, { bendable = true, isActi
     }
   }
   ctx.strokeStyle = palette.tip;
-  ctx.lineWidth = bendable ? 1.15 : 0.92;
+  ctx.lineWidth = bendable ? 0.78 : 0.62;
   ctx.stroke();
 
   ctx.restore();
@@ -1176,7 +1176,7 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   ctx.lineJoin = 'round';
 
   // Fuzzy craft chenille pipe-cleaner body along exact arc-length resampled spline
-  const samples = sampleWireCurve(nodes, bendable ? 2.1 : 2.5);
+  const samples = sampleWireCurve(nodes, bendable ? 1.8 : 2.1);
   drawPipeCleaner(ctx, nodes, samples, palette, { bendable, isActive, isHover, isDraft: false });
 
   // Root anchor twisted-wire metal eye-loop / pin at nodes[0]
@@ -1192,9 +1192,9 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
         (isHover && hoverBoneHit?.hitKind === 'bead' && hoverBoneHit.nodeIndex === m);
 
       if (beadHot) {
-        const beadR = 7;
+        const beadR = 5.6;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, beadR + 1.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, beadR + 1.2, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
         ctx.fill();
 
@@ -1203,19 +1203,19 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
         ctx.fillStyle = color;
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.3;
+        ctx.lineWidth = 1.9;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 2.1, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 1.7, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
       } else {
-        const ringR = hot ? 4.0 : 3.6;
+        const ringR = hot ? 2.9 : 2.5;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, ringR + 1.1, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, ringR + 0.85, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.2;
         ctx.stroke();
 
         ctx.beginPath();
@@ -1223,11 +1223,11 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
         ctx.fill();
         ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 1.65;
+        ctx.lineWidth = 1.25;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 1.45, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 1.0, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
       }
@@ -1239,10 +1239,10 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   const tipHot =
     (isActive && (!activeBoneHit || (activeBoneHit.hitKind === 'bead' && activeBoneHit.nodeIndex === lastIdx))) ||
     (isHover && (!hoverBoneHit || (hoverBoneHit.hitKind === 'bead' && hoverBoneHit.nodeIndex === lastIdx)));
-  const tipR = bendable ? (tipHot ? 8.5 : 5.5) : (tipHot ? 7.8 : 5.0);
+  const tipR = bendable ? (tipHot ? 6.6 : 3.9) : (tipHot ? 6.0 : 3.4);
 
   ctx.beginPath();
-  ctx.arc(tip.x, tip.y, tipR + 1.4, 0, Math.PI * 2);
+  ctx.arc(tip.x, tip.y, tipR + 1.0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
   ctx.fill();
 
@@ -1251,17 +1251,17 @@ function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = tipHot ? 2.4 : 1.9;
+  ctx.lineWidth = tipHot ? 2.0 : 1.5;
   ctx.stroke();
 
   if (tipHot) {
     ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 2.5, 0, Math.PI * 2);
+    ctx.arc(tip.x, tip.y, 2.0, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
   } else {
     ctx.beginPath();
-    ctx.arc(tip.x, tip.y, 1.55, 0, Math.PI * 2);
+    ctx.arc(tip.x, tip.y, 1.15, 0, Math.PI * 2);
     ctx.fillStyle = '#e2e8f0';
     ctx.fill();
   }
@@ -1375,7 +1375,7 @@ function drawBoneDraft(ctx, draft, cssW, cssH) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  const samples = sampleWireCurve(nodes, 2.1);
+  const samples = sampleWireCurve(nodes, 1.8);
   drawPipeCleaner(ctx, nodes, samples, palette, { bendable: true, isActive: true, isHover: false, isDraft: true });
 
   // Root anchor metal eye-loop
@@ -1384,20 +1384,20 @@ function drawBoneDraft(ctx, draft, cssW, cssH) {
 
   // Subtle tip grab bead
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 7.2, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 5.2, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 5.8, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 4.1, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(last.x, last.y, 1.7, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 1.2, 0, Math.PI * 2);
   ctx.fillStyle = '#e2e8f0';
   ctx.fill();
 
