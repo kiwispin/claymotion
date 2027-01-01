@@ -107,21 +107,77 @@ export function makeId(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${(uidCounter++).toString(36)}`;
 }
 
+function isFiniteAngle(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return false;
+  return Number.isFinite(Number(val));
+}
+
+function clampAngle3(val) {
+  const n = Math.max(-2.6, Math.min(2.6, Number(val)));
+  return round3(n);
+}
+
 export function sanitizeJoints(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim();
     if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    const n = Number(v);
-    if (!Number.isFinite(n)) continue;
-    out[key] = Math.max(-2.6, Math.min(2.6, n));
+    if (Array.isArray(v)) {
+      if (v.length === 0) continue;
+      const limit = Math.min(v.length, 6);
+      const arr = [];
+      let hasFinite = false;
+      for (let i = 0; i < limit; i++) {
+        if (isFiniteAngle(v[i])) {
+          hasFinite = true;
+          arr.push(clampAngle3(v[i]));
+        } else {
+          arr.push(0);
+        }
+      }
+      if (!hasFinite) continue;
+      out[key] = arr;
+      continue;
+    }
+    if (!isFiniteAngle(v)) continue;
+    out[key] = clampAngle3(v);
   }
   return out;
 }
 
 export function cloneBone(bone) {
   if (!bone || typeof bone !== 'object') return null;
+  let points = null;
+  if (Array.isArray(bone.points)) {
+    const clean = [];
+    for (let i = 0; i < bone.points.length && clean.length < 12; i++) {
+      const pt = bone.points[i];
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const px = Number(pt[0]);
+      const py = Number(pt[1]);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+      clean.push([round3(px), round3(py)]);
+    }
+    if (clean.length >= 2) {
+      points = clean;
+    }
+  }
+  const id = typeof bone.id === 'string' && bone.id.trim()
+    ? bone.id.trim().slice(0, 48)
+    : makeId('bone');
+  const name = String(bone.name || 'Bone').trim().slice(0, 32) || 'Bone';
+  const radius = clampNum(bone.radius, 0.08, 1.2, 0.28);
+  if (points) {
+    return {
+      id,
+      name,
+      root: [points[0][0], points[0][1]],
+      tip: [points[points.length - 1][0], points[points.length - 1][1]],
+      radius,
+      points
+    };
+  }
   if (!Array.isArray(bone.root) || bone.root.length < 2) return null;
   if (!Array.isArray(bone.tip) || bone.tip.length < 2) return null;
   const rx = Number(bone.root[0]);
@@ -131,16 +187,12 @@ export function cloneBone(bone) {
   if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
     return null;
   }
-  const id = typeof bone.id === 'string' && bone.id.trim()
-    ? bone.id.trim().slice(0, 48)
-    : makeId('bone');
-  const name = String(bone.name || 'Bone').trim().slice(0, 32) || 'Bone';
   return {
     id,
     name,
     root: [round3(rx), round3(ry)],
     tip: [round3(tx), round3(ty)],
-    radius: clampNum(bone.radius, 0.08, 1.2, 0.28)
+    radius
   };
 }
 
@@ -186,7 +238,8 @@ export function clampNum(val, min, max, fallback = 0) {
 }
 
 function round3(n) {
-  return Math.round(n * 1000) / 1000;
+  const r = Math.round(n * 1000) / 1000;
+  return r === 0 ? 0 : r;
 }
 
 export function createActor({ id = makeId('actor'), name = 'Clay Puppet', seed = 17, scale = 1, eyes = true, ops = [], bones = [] } = {}) {
@@ -430,7 +483,15 @@ export function recipeSignature(actor) {
     seed: actor.seed,
     eyes: actor.eyes !== false,
     ops: actor.ops || [],
-    bones: actor.bones || []
+    bones: Array.isArray(actor.bones)
+      ? actor.bones.map((b) => (
+        b && typeof b === 'object'
+          ? (Array.isArray(b.points) && b.points.length >= 2
+            ? { id: b.id, name: b.name, root: b.root, tip: b.tip, radius: b.radius, points: b.points }
+            : { id: b.id, name: b.name, root: b.root, tip: b.tip, radius: b.radius })
+          : b
+      ))
+      : []
   });
 }
 
@@ -477,9 +538,29 @@ export function interpolatePose(frames, frameIndex, nextIndex, rawT, actorId) {
       ...(j2 ? Object.keys(j2) : [])
     ]);
     for (const k of keys) {
-      const a = Number.isFinite(Number(j1?.[k])) ? Number(j1[k]) : 0;
-      const b = Number.isFinite(Number(j2?.[k])) ? Number(j2[k]) : 0;
-      joints[k] = lerp(a, b, t);
+      const rawA = j1?.[k];
+      const rawB = j2?.[k];
+      if (Array.isArray(rawA) || Array.isArray(rawB)) {
+        const lenA = Array.isArray(rawA) ? rawA.length : (isFiniteAngle(rawA) ? 1 : 0);
+        const lenB = Array.isArray(rawB) ? rawB.length : (isFiniteAngle(rawB) ? 1 : 0);
+        const len = Math.min(6, Math.max(lenA, lenB));
+        if (len === 0) continue;
+        const arr = new Array(len);
+        for (let i = 0; i < len; i++) {
+          const va = Array.isArray(rawA)
+            ? (isFiniteAngle(rawA[i]) ? Number(rawA[i]) : 0)
+            : (i === 0 && isFiniteAngle(rawA) ? Number(rawA) : 0);
+          const vb = Array.isArray(rawB)
+            ? (isFiniteAngle(rawB[i]) ? Number(rawB[i]) : 0)
+            : (i === 0 && isFiniteAngle(rawB) ? Number(rawB) : 0);
+          arr[i] = lerp(va, vb, t);
+        }
+        joints[k] = arr;
+      } else {
+        const a = isFiniteAngle(rawA) ? Number(rawA) : 0;
+        const b = isFiniteAngle(rawB) ? Number(rawB) : 0;
+        joints[k] = lerp(a, b, t);
+      }
     }
   }
 

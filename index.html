@@ -288,13 +288,14 @@
           <span>Pose</span>
         </button>
 
-        <button id="tool-rig" type="button" class="tool-btn pro-only" title="Add &amp; edit clay bones (R)" aria-label="Rig bones tool" aria-pressed="false">
+        <button id="tool-rig" type="button" class="tool-btn pro-only" title="Draw a bendable pipe-cleaner wire (R)" aria-label="Draw pipe-cleaner wire tool" aria-pressed="false">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="6" cy="18" r="2.6"/>
-            <circle cx="18" cy="6" r="2.6"/>
-            <path d="M7.8 16.2L8.5 12.1L16.2 7.8L11.9 15.5Z"/>
+            <path d="M5 18c2-6 5-6 7-6s5 0 7-6"/>
+            <circle cx="5" cy="18" r="2.1" fill="currentColor"/>
+            <circle cx="12" cy="12" r="2.2" fill="none"/>
+            <circle cx="19" cy="6" r="2.5" fill="currentColor"/>
           </svg>
-          <span>Rig</span>
+          <span>Wire</span>
         </button>
 
         <button id="tool-draw" type="button" class="tool-btn" title="Draw clay puppet (B)" aria-label="Draw tool">
@@ -381,13 +382,14 @@
               <button id="zoom-in" type="button" class="zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
               <button id="zoom-fit" type="button" class="zoom-btn zoom-text-btn" title="Fit stage to window">Fit</button>
               <span class="zoom-divider" aria-hidden="true"></span>
-              <button id="btn-show-bones" type="button" class="zoom-btn zoom-text-btn pro-only on" title="Show or hide clay bones (G)" aria-pressed="true">
+              <button id="btn-show-bones" type="button" class="zoom-btn zoom-text-btn pro-only on" title="Show/hide clay wires (G)" aria-pressed="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="6" cy="18" r="2.6"/>
-                  <circle cx="18" cy="6" r="2.6"/>
-                  <path d="M7.8 16.2L8.5 12.1L16.2 7.8L11.9 15.5Z"/>
+                  <path d="M5 18c2-6 5-6 7-6s5 0 7-6"/>
+                  <circle cx="5" cy="18" r="2.1" fill="currentColor"/>
+                  <circle cx="12" cy="12" r="2.1"/>
+                  <circle cx="19" cy="6" r="2.4" fill="currentColor"/>
                 </svg>
-                <span>Bones</span>
+                <span>Wires</span>
               </button>
               <button id="panels-toggle" type="button" class="zoom-btn zoom-text-btn" title="Hide side panel and strip (Tab)">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -660,14 +662,14 @@
 
           <section id="sec-bones" class="panel-section pro-only">
             <div class="panel-label-row">
-              <h2 class="panel-label">Bones &amp; joints</h2>
-              <button id="btn-reset-bones" type="button" class="action-pill" title="Reset all bone angles to rest">Reset</button>
+              <h2 class="panel-label">Clay wires</h2>
+              <button id="btn-reset-bones" type="button" class="action-pill" title="Straighten all clay wires to rest">Straighten</button>
             </div>
-            <p class="panel-hint">Drag bone tips on the stage to bend limbs, or use <strong>Rig (R)</strong> to draw a new bone on your puppet.</p>
-            <div id="bone-list" class="bone-list" aria-label="Puppet bones"></div>
-            <button id="btn-auto-rig" type="button" class="panel-btn" title="Automatically detect limbs and create clay bones">Auto-rig</button>
+            <p class="panel-hint">Drag any bead or anywhere on a wire to bend it like a pipe cleaner. Double-click to straighten.</p>
+            <div id="bone-list" class="bone-list" aria-label="Clay wires"></div>
+            <button id="btn-auto-rig" type="button" class="panel-btn" title="Automatically detect limbs and add clay wires">Auto-wire</button>
             <div class="action-grid">
-              <button id="btn-add-bone-mode" type="button" class="panel-btn">+ Draw bone</button>
+              <button id="btn-add-bone-mode" type="button" class="panel-btn">+ Draw wire</button>
               <button id="btn-clear-custom-bones" type="button" class="panel-btn">Clear custom</button>
             </div>
           </section>
@@ -1015,15 +1017,15 @@
         </div>
       </div>
       <div class="help-section">
-        <h3>Pro Mode &amp; Clay Bones</h3>
+        <h3>Pro Mode &amp; Clay Wires</h3>
         <div class="help-grid">
           <div class="help-col">
-            <div class="shortcut-row"><span>Bend a limb or tail</span><span>Drag bone tip</span></div>
-            <div class="shortcut-row"><span>Draw a new bone</span><kbd>R</kbd></div>
+            <div class="shortcut-row"><span>Bend anywhere on a limb</span><span>Drag bead or wire</span></div>
+            <div class="shortcut-row"><span>Draw a bendable wire</span><kbd>R</kbd></div>
           </div>
           <div class="help-col">
-            <div class="shortcut-row"><span>Show / hide bones</span><kbd>G</kbd></div>
-            <div class="shortcut-row"><span>Fine joint sliders</span><span>Bones &amp; joints panel</span></div>
+            <div class="shortcut-row"><span>Show / hide wires</span><kbd>G</kbd></div>
+            <div class="shortcut-row"><span>Straighten a wire</span><span>Double-click wire</span></div>
           </div>
         </div>
       </div>
@@ -1063,7 +1065,7 @@
       </div>
       <p class="modal-body">Everything stays 100% offline in your browser. Here is what students and teachers can do:</p>
       <ul class="whats-new-list">
-        <li><strong>Pro Mode &amp; clay bones</strong> — Switch to <strong>Pro</strong> to bend tails, legs, and limbs by dragging bone tips right on the stage. Use <strong>Rig (R)</strong> to draw new bones and press <strong>G</strong> to show or hide them.</li>
+        <li><strong>Pro Mode &amp; pipe-cleaner clay wires</strong> — Switch to <strong>Pro</strong> to grab any bead or anywhere along a wire to bend tails, elbows, and limbs smoothly like real Plasticine armature wire. Double-click to straighten, use <strong>Wire (R)</strong> to draw curved wires, and press <strong>G</strong> to show or hide them.</li>
         <li><strong>Play &amp; Studio modes</strong> — Sketch a clay creature on the warm tabletop, poke or pull limbs, then send it straight into Studio to animate.</li>
         <li><strong>Flip, recolour &amp; mirror acts</strong> — Mirror a puppet left/right, recolour clay in one click, and flip quick-act moves to face either way.</li>
         <li><strong>Props &amp; speech bubbles</strong> — Grab multi-colour 3D clay props from the Library (Ball, Tree, House, Car, Cake, Cloud, Sun, Heart) and add draggable dialogue bubbles with the <strong>Text (T)</strong> tool.</li>

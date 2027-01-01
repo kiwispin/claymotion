@@ -1893,8 +1893,24 @@ textarea {
 .bone-row-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   min-width: 0;
+}
+
+.bone-row-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bone-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .bone-row-name,
@@ -1926,18 +1942,21 @@ textarea {
 
 .bone-badge.limb,
 .bone-badge.pull,
-.bone-badge.piece,
 .bone-badge[data-kind="limb"],
-.bone-badge[data-kind="pull"],
+.bone-badge[data-kind="pull"] {
+  background: #f97316;
+}
+
+.bone-badge.piece,
 .bone-badge[data-kind="piece"] {
-  background: #fb923c;
+  background: #a855f7;
 }
 
 .bone-badge.custom,
 .bone-badge.bone,
 .bone-badge[data-kind="custom"],
 .bone-badge[data-kind="bone"] {
-  background: #22c55e;
+  background: #10b981;
 }
 
 .bone-row-slider,
@@ -1948,12 +1967,15 @@ textarea {
   min-width: 0;
 }
 
-.bone-row input[type="range"] {
+.bone-row input[type="range"],
+.bone-slider {
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
 }
 
 .bone-angle,
+.bone-row-val,
 .bone-row .prop-value {
   min-width: 34px;
   font-size: 11.5px;
@@ -1964,6 +1986,7 @@ textarea {
   flex-shrink: 0;
 }
 
+.bone-reset-btn,
 .bone-del-btn {
   width: 20px;
   height: 20px;
@@ -1972,13 +1995,23 @@ textarea {
   border-radius: 5px;
   background: transparent;
   color: var(--text3);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.bone-reset-btn:hover {
+  background: var(--pencil-soft);
+  border-color: var(--pencil);
+  color: var(--pencil);
+}
+
+.bone-del-btn {
+  font-size: 14px;
 }
 
 .bone-del-btn:hover {

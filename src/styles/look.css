@@ -169,18 +169,27 @@
 
 [data-theme="light"] .bone-badge.limb,
 [data-theme="light"] .bone-badge.pull,
-[data-theme="light"] .bone-badge.piece,
 [data-theme="light"] .bone-badge[data-kind="limb"],
-[data-theme="light"] .bone-badge[data-kind="pull"],
-[data-theme="light"] .bone-badge[data-kind="piece"] {
+[data-theme="light"] .bone-badge[data-kind="pull"] {
   background: #ea580c;
+}
+
+[data-theme="light"] .bone-badge.piece,
+[data-theme="light"] .bone-badge[data-kind="piece"] {
+  background: #9333ea;
 }
 
 [data-theme="light"] .bone-badge.custom,
 [data-theme="light"] .bone-badge.bone,
 [data-theme="light"] .bone-badge[data-kind="custom"],
 [data-theme="light"] .bone-badge[data-kind="bone"] {
-  background: #16a34a;
+  background: #059669;
+}
+
+[data-theme="light"] .bone-reset-btn:hover {
+  background: var(--pencil-soft);
+  border-color: var(--pencil);
+  color: var(--pencil);
 }
 
 [data-theme="light"] .bone-del-btn:hover {

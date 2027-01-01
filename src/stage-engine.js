@@ -287,25 +287,66 @@ export function drawCaptionsOnCanvas(ctx, captions, width, height, { selectedId 
   }
 }
 
+const JOINT_EPS = 1e-5;
+
+function jointValuesEqual(va, vb) {
+  const aIsArr = Array.isArray(va);
+  const bIsArr = Array.isArray(vb);
+  if (!aIsArr && !bIsArr) {
+    const na = Number.isFinite(Number(va)) ? Number(va) : 0;
+    const nb = Number.isFinite(Number(vb)) ? Number(vb) : 0;
+    return Math.abs(na - nb) <= JOINT_EPS;
+  }
+  const lenA = aIsArr ? Math.min(va.length, 6) : 1;
+  const lenB = bIsArr ? Math.min(vb.length, 6) : 1;
+  const len = Math.max(lenA, lenB);
+  for (let i = 0; i < len; i++) {
+    const ea = aIsArr
+      ? (Number.isFinite(Number(va[i])) ? Number(va[i]) : 0)
+      : (i === 0 && Number.isFinite(Number(va)) ? Number(va) : 0);
+    const eb = bIsArr
+      ? (Number.isFinite(Number(vb[i])) ? Number(vb[i]) : 0)
+      : (i === 0 && Number.isFinite(Number(vb)) ? Number(vb) : 0);
+    if (Math.abs(ea - eb) > JOINT_EPS) return false;
+  }
+  return true;
+}
+
 function jointsEqual(a, b) {
   if (a === b) return true;
   if (a) {
     for (const k in a) {
       if (!Object.prototype.hasOwnProperty.call(a, k)) continue;
-      const va = a[k] ?? 0;
-      const vb = b && Object.prototype.hasOwnProperty.call(b, k) ? (b[k] ?? 0) : 0;
-      if (va !== vb) return false;
+      const vb = b && Object.prototype.hasOwnProperty.call(b, k) ? b[k] : 0;
+      if (!jointValuesEqual(a[k], vb)) return false;
     }
   }
   if (b) {
     for (const k in b) {
       if (!Object.prototype.hasOwnProperty.call(b, k)) continue;
-      const vb = b[k] ?? 0;
-      const va = a && Object.prototype.hasOwnProperty.call(a, k) ? (a[k] ?? 0) : 0;
-      if (va !== vb) return false;
+      if (a && Object.prototype.hasOwnProperty.call(a, k)) continue;
+      if (!jointValuesEqual(0, b[k])) return false;
     }
   }
   return true;
+}
+
+function cloneJointEntry(raw) {
+  if (Array.isArray(raw)) {
+    const limit = Math.min(raw.length, 6);
+    if (limit === 0) return null;
+    const arr = new Array(limit);
+    let hasNonZero = false;
+    for (let i = 0; i < limit; i++) {
+      const n = Number(raw[i]);
+      const v = Number.isFinite(n) ? n : 0;
+      arr[i] = v;
+      if (Math.abs(v) > JOINT_EPS) hasNonZero = true;
+    }
+    return hasNonZero ? arr : null;
+  }
+  const v = Number(raw);
+  return Number.isFinite(v) && Math.abs(v) > JOINT_EPS ? v : null;
 }
 
 function copyJointsInto(target, src) {
@@ -317,9 +358,9 @@ function copyJointsInto(target, src) {
   if (src) {
     for (const k in src) {
       if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
-      const v = Number(src[k]);
-      if (Number.isFinite(v) && v !== 0) {
-        target[k] = v;
+      const cloned = cloneJointEntry(src[k]);
+      if (cloned !== null) {
+        target[k] = cloned;
       }
     }
   }
@@ -331,9 +372,9 @@ function cloneJoints(src) {
   if (!src || typeof src !== 'object') return out;
   for (const k in src) {
     if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
-    const v = Number(src[k]);
-    if (Number.isFinite(v) && v !== 0) {
-      out[k] = v;
+    const cloned = cloneJointEntry(src[k]);
+    if (cloned !== null) {
+      out[k] = cloned;
     }
   }
   return out;
@@ -1519,27 +1560,44 @@ export class ClayStageEngine {
     const mWorld = (entry.doodle.hull || entry.wrapper).matrixWorld;
     const cam = this.camera;
     const p0 = this._vec3A;
-    const p1 = this._vec3B;
     const bones = new Array(rawBones.length);
 
     for (let i = 0; i < rawBones.length; i++) {
       const b = rawBones[i];
-      const r = b.root;
-      const t = b.tip;
-      p0.set(r[0] ?? 0, r[1] ?? 0, r[2] ?? 0).applyMatrix4(mWorld).project(cam);
-      p1.set(t[0] ?? 0, t[1] ?? 0, t[2] ?? 0).applyMatrix4(mWorld).project(cam);
+      const rawNodes = Array.isArray(b.nodes) && b.nodes.length >= 2
+        ? b.nodes
+        : [b.root, b.tip];
+      const screenNodes = new Array(rawNodes.length);
+      for (let n = 0; n < rawNodes.length; n++) {
+        const pt = rawNodes[n];
+        p0.set(pt[0] ?? 0, pt[1] ?? 0, pt[2] ?? 0).applyMatrix4(mWorld).project(cam);
+        screenNodes[n] = {
+          x: ((p0.x + 1) * 0.5) * cssW,
+          y: ((1 - p0.y) * 0.5) * cssH
+        };
+      }
+      const first = screenNodes[0];
+      const last = screenNodes[screenNodes.length - 1];
+      const angle = Number(b.angle) || 0;
+      const angles = Array.isArray(b.angles) ? b.angles : [angle];
+      const totalAngle = Number.isFinite(Number(b.totalAngle)) ? Number(b.totalAngle) : angle;
       bones[i] = {
         id: b.id,
         name: b.name,
         kind: b.kind,
         boneId: b.boneId ?? null,
         removable: Boolean(b.removable),
-        angle: Number(b.angle) || 0,
+        angle,
+        angles,
+        totalAngle,
         restAngle: Number(b.restAngle) || 0,
-        x0: ((p0.x + 1) * 0.5) * cssW,
-        y0: ((1 - p0.y) * 0.5) * cssH,
-        x1: ((p1.x + 1) * 0.5) * cssW,
-        y1: ((1 - p1.y) * 0.5) * cssH
+        nodes: rawNodes,
+        restNodes: Array.isArray(b.restNodes) ? b.restNodes : null,
+        screenNodes,
+        x0: first.x,
+        y0: first.y,
+        x1: last.x,
+        y1: last.y
       };
     }
 

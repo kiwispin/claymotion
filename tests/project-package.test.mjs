@@ -417,4 +417,38 @@ describe('project-package (.clm ZIP)', () => {
     assert.deepEqual(parsedLegacy.frames[0].poses['old-cat'].joints, {});
     assert.equal(parsedLegacy.frames[0].poses['old-cat'].x, 0.1);
   });
+
+  it('round-trips multi-angle array pose.joints and curved actor.bones[].points in a .clm ZIP', async () => {
+    const project = createStarterProject();
+    project.cast[0].bones.push({
+      id: 'wire-coil',
+      name: 'Curved Coil',
+      root: [0, 0],
+      tip: [0.5, 0.5],
+      radius: 0.22,
+      points: [[0.1, 0.3], [0.25, 0.55], [0.4, 0.45], [0.55, 0.8]]
+    });
+    project.frames[0].poses['actor-cat'].joints = {
+      'bone:tail': [0.4, -0.7, 0.5],
+      'bone:wire-coil': [0.2, 0.5, -0.4, 0.3],
+      'bone:leg-l': -0.25
+    };
+
+    const packed = await packageProjectBytes(project);
+    const restored = await parseProjectBytes(packed);
+    const wire = restored.cast[0].bones.find((b) => b.id === 'wire-coil');
+    assert.deepEqual(wire, {
+      id: 'wire-coil',
+      name: 'Curved Coil',
+      root: [0.1, 0.3],
+      tip: [0.55, 0.8],
+      radius: 0.22,
+      points: [[0.1, 0.3], [0.25, 0.55], [0.4, 0.45], [0.55, 0.8]]
+    });
+    assert.deepEqual(restored.frames[0].poses['actor-cat'].joints, {
+      'bone:tail': [0.4, -0.7, 0.5],
+      'bone:wire-coil': [0.2, 0.5, -0.4, 0.3],
+      'bone:leg-l': -0.25
+    });
+  });
 });

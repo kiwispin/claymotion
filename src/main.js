@@ -127,8 +127,245 @@ function normalizeAngle(rad) {
 function nextBoneName(actor) {
   const existing = new Set((actor?.bones || []).map((b) => String(b.name || '').toLowerCase()));
   let idx = (actor?.bones?.length || 0) + 1;
-  while (existing.has(`bone ${idx}`)) idx += 1;
-  return `Bone ${idx}`;
+  while (existing.has(`wire ${idx}`) || existing.has(`bone ${idx}`)) idx += 1;
+  return `Wire ${idx}`;
+}
+
+function isBendableWireKind(kind) {
+  return kind === 'pull' || kind === 'piece' || kind === 'bone';
+}
+
+function cleanZero(n) {
+  const r = round3(n);
+  return Object.is(r, -0) || Math.abs(r) < 1e-4 ? 0 : r;
+}
+
+function parseWireAngles(raw, segCount) {
+  const count = Math.max(1, Math.min(6, segCount | 0));
+  const out = new Array(count).fill(0);
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < count; i++) {
+      out[i] = clampNum(raw[i], -2.6, 2.6, 0);
+    }
+  } else if (Number.isFinite(Number(raw))) {
+    out[0] = clampNum(raw, -2.6, 2.6, 0);
+  }
+  return out;
+}
+
+function wireTotalAngle(raw, bone = null) {
+  if (Array.isArray(raw)) {
+    let sum = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const v = Number(raw[i]);
+      if (Number.isFinite(v)) sum += v;
+    }
+    return sum;
+  }
+  if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
+    return Number(raw);
+  }
+  if (bone && Number.isFinite(Number(bone.totalAngle))) return Number(bone.totalAngle);
+  if (bone && Array.isArray(bone.angles)) {
+    let sum = 0;
+    for (let i = 0; i < bone.angles.length; i++) {
+      const v = Number(bone.angles[i]);
+      if (Number.isFinite(v)) sum += v;
+    }
+    return sum;
+  }
+  return Number(bone?.angle) || 0;
+}
+
+function wireHasBend(raw) {
+  if (Array.isArray(raw)) {
+    return raw.some((v) => Number.isFinite(Number(v)) && Math.abs(Number(v)) > 1e-4);
+  }
+  return Number.isFinite(Number(raw)) && Math.abs(Number(raw)) > 1e-4;
+}
+
+function distributeCurlAngles(totalRad, segCount) {
+  const count = Math.max(1, Math.min(6, segCount | 0));
+  const rad = Number(totalRad) || 0;
+  if (count <= 1) return cleanZero(clampNum(rad, -2.6, 2.6, 0));
+  if (Math.abs(rad) < 1e-4) return new Array(count).fill(0);
+
+  let weights;
+  if (count === 2) {
+    weights = [0.55, 0.45];
+  } else if (count === 3) {
+    weights = [0.45, 0.35, 0.25];
+  } else {
+    weights = Array.from({ length: count }, (_, i) => 1 - 0.45 * (i / (count - 1)));
+  }
+  const sumW = weights.reduce((s, w) => s + w, 0) || 1;
+  return weights.map((w) => cleanZero(clampNum((rad * w) / sumW, -2.1, 2.1, 0)));
+}
+
+function evalWireFK(restNodes, angles) {
+  const M = restNodes.length;
+  const pts = new Array(M);
+  pts[0] = [Number(restNodes[0][0]) || 0, Number(restNodes[0][1]) || 0];
+  let cum = 0;
+  for (let j = 0; j < M - 1; j++) {
+    cum += Number(angles[j]) || 0;
+    const c = Math.cos(cum);
+    const s = Math.sin(cum);
+    const dx = (Number(restNodes[j + 1][0]) || 0) - (Number(restNodes[j][0]) || 0);
+    const dy = (Number(restNodes[j + 1][1]) || 0) - (Number(restNodes[j][1]) || 0);
+    pts[j + 1] = [
+      pts[j][0] + dx * c - dy * s,
+      pts[j][1] + dx * s + dy * c
+    ];
+  }
+  return pts;
+}
+
+function solvePipeCleanerIK({
+  restNodes,
+  angles,
+  segIndex,
+  segT = 1,
+  targetX,
+  targetY,
+  buckleSign = 1
+}) {
+  const K = restNodes.length - 1;
+  if (K <= 0) return [];
+  const s = Math.max(0, Math.min(K - 1, segIndex | 0));
+  const t = s === 0 ? Math.max(0.25, Math.min(1, Number(segT) || 1)) : Math.max(0.05, Math.min(1, Number(segT) || 1));
+  const out = parseWireAngles(angles, K);
+  const MAX_SEG = 2.1;
+
+  // Single active segment (bead 1 or segment 0): swing directly around root, keeping downstream intact
+  if (s === 0) {
+    const pts = evalWireFK(restNodes, out);
+    const qx = pts[0][0] + t * (pts[1][0] - pts[0][0]) - pts[0][0];
+    const qy = pts[0][1] + t * (pts[1][1] - pts[0][1]) - pts[0][1];
+    const tx = targetX - pts[0][0];
+    const ty = targetY - pts[0][1];
+    if (Math.hypot(qx, qy) > 1e-5 && Math.hypot(tx, ty) > 1e-5) {
+      const delta = normalizeAngle(Math.atan2(ty, tx) - Math.atan2(qy, qx));
+      out[0] = clampNum(out[0] + delta, -MAX_SEG, MAX_SEG, 0);
+    }
+    return out;
+  }
+
+  // Gently break straight collinear inward compression so pushing a straight wire bows smoothly
+  let maxAbs = 0;
+  for (let j = 0; j <= s; j++) maxAbs = Math.max(maxAbs, Math.abs(out[j]));
+  if (maxAbs < 0.04) {
+    const pts = evalWireFK(restNodes, out);
+    const qx = pts[s][0] + t * (pts[s + 1][0] - pts[s][0]);
+    const qy = pts[s][1] + t * (pts[s + 1][1] - pts[s][1]);
+    const rQ = Math.hypot(qx - pts[0][0], qy - pts[0][1]);
+    const rT = Math.hypot(targetX - pts[0][0], targetY - pts[0][1]);
+    const angDiff = Math.abs(
+      normalizeAngle(
+        Math.atan2(targetY - pts[0][1], targetX - pts[0][0]) -
+        Math.atan2(qy - pts[0][1], qx - pts[0][0])
+      )
+    );
+    if (rT < rQ * 0.94 && angDiff < 0.08) {
+      const sign = buckleSign >= 0 ? 1 : -1;
+      out[0] = clampNum(out[0] + 0.06 * sign, -MAX_SEG, MAX_SEG, 0);
+      out[1] = clampNum(out[1] - 0.1 * sign, -MAX_SEG, MAX_SEG, 0);
+    }
+  }
+
+  // Smooth damped multi-iteration 2D CCD IK over upstream joints [0 .. s] only
+  const ITERS = 15;
+  for (let iter = 0; iter < ITERS; iter++) {
+    let converged = false;
+    for (let j = s; j >= 0; j--) {
+      const pts = evalWireFK(restNodes, out);
+      const qx = pts[s][0] + t * (pts[s + 1][0] - pts[s][0]);
+      const qy = pts[s][1] + t * (pts[s + 1][1] - pts[s][1]);
+      if (Math.hypot(targetX - qx, targetY - qy) < 1e-4) {
+        converged = true;
+        break;
+      }
+      const px = pts[j][0];
+      const py = pts[j][1];
+      const vx = qx - px;
+      const vy = qy - py;
+      const wx = targetX - px;
+      const wy = targetY - py;
+      if (Math.hypot(vx, vy) < 1e-4 || Math.hypot(wx, wy) < 1e-4) continue;
+
+      const delta = normalizeAngle(Math.atan2(wy, wx) - Math.atan2(vy, vx));
+      const frac = j / s; // 0 at root -> 1 at distal active joint
+      const stiff = 0.55 + 0.45 * frac;
+      const headRoom = clampNum(1 - (Math.abs(out[j]) / MAX_SEG) * 0.42, 0.35, 1, 1);
+      const step = clampNum(delta * 0.44 * stiff * headRoom, -0.32, 0.32, 0);
+      out[j] = clampNum(out[j] + step, -MAX_SEG, MAX_SEG, 0);
+    }
+    if (converged) break;
+  }
+
+  return out;
+}
+
+function pointToSegmentDist(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const len2 = vx * vx + vy * vy;
+  if (len2 <= 1e-10) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / len2));
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
+function simplifyWirePoints(rawPts, maxPts = 6) {
+  if (!Array.isArray(rawPts) || rawPts.length < 2) return [];
+  const pts = [];
+  for (let i = 0; i < rawPts.length; i++) {
+    const p = rawPts[i];
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    const prev = pts[pts.length - 1];
+    if (!prev || i === rawPts.length - 1 || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 0.015) {
+      pts.push([cleanZero(p[0]), cleanZero(p[1])]);
+    }
+  }
+  if (pts.length < 2) return [];
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const chordLen = Math.hypot(last[0] - first[0], last[1] - first[1]);
+
+  let maxDev = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = pointToSegmentDist(pts[i][0], pts[i][1], first[0], first[1], last[0], last[1]);
+    if (d > maxDev) maxDev = d;
+  }
+  const straightTol = Math.max(0.03, chordLen * 0.08);
+  if (pts.length === 2 || maxDev < straightTol) {
+    return [first, last];
+  }
+
+  // Iteratively keep the highest-deviation interior points (greedy RDP up to maxPts)
+  const keepIdx = [0, pts.length - 1];
+  const refineTol = Math.max(0.02, chordLen * 0.045);
+  while (keepIdx.length < maxPts) {
+    let bestIdx = -1;
+    let bestDist = 0;
+    for (let s = 0; s < keepIdx.length - 1; s++) {
+      const i0 = keepIdx[s];
+      const i1 = keepIdx[s + 1];
+      const a = pts[i0];
+      const b = pts[i1];
+      for (let k = i0 + 1; k < i1; k++) {
+        const d = pointToSegmentDist(pts[k][0], pts[k][1], a[0], a[1], b[0], b[1]);
+        if (d > bestDist) {
+          bestDist = d;
+          bestIdx = k;
+        }
+      }
+    }
+    if (bestIdx < 0 || (keepIdx.length >= 3 && bestDist < refineTol)) break;
+    keepIdx.push(bestIdx);
+    keepIdx.sort((a, b) => a - b);
+  }
+
+  return keepIdx.map((idx) => pts[idx]);
 }
 
 const state = {
@@ -137,12 +374,16 @@ const state = {
   playMountPromise: null,
   pendingTransferActors: null,
 
-  // Pro mode bone rigging
+  // Pro mode pipe-cleaner wire rigging
   showBones: true,
   activeBoneId: null,
   hoverBoneId: null,
+  activeBoneHit: null,
+  hoverBoneHit: null,
   boneDraft: null,
   cachedSkeleton: null,
+  lastBoneTap: null,
+  lastWireStraightenAt: 0,
 
   project: createStarterProject(),
   currentFrameIndex: 0,
@@ -765,6 +1006,8 @@ function renderOverlay({ interactive = false } = {}) {
     showBones: showBonesNow,
     activeBoneId: state.activeBoneId,
     hoverBoneId: state.hoverBoneId,
+    activeBoneHit: state.activeBoneHit,
+    hoverBoneHit: state.hoverBoneHit,
     boneDraft: state.boneDraft,
     pendingStrokes: pendingCssStrokes,
     liveStroke,
@@ -907,6 +1150,8 @@ function setTool(nextTool) {
   state.hoverHandle = null;
   state.activeBoneId = null;
   state.hoverBoneId = null;
+  state.activeBoneHit = null;
+  state.hoverBoneHit = null;
   state.boneDraft = null;
   state.statusPill = null;
   state.behindCursor = null;
@@ -1175,6 +1420,76 @@ function getHitLocalNormal(_actorId, hitNormal) {
   return [round3(hitNormal[0] / l), round3(hitNormal[1] / l), round3(hitNormal[2] / l)];
 }
 
+function straightenWire(actorId, bone) {
+  const actor = state.project.cast.find((a) => a.id === actorId);
+  if (!actor || !bone) return false;
+  const frame = currentFrame();
+  const pose = ensurePose(frame, actor.id);
+
+  let changed = false;
+  if (bone.kind === 'spine') {
+    if (Math.abs(Number(pose.bend) || 0) > 1e-4) {
+      pushUndoSnapshot();
+      pose.bend = 0;
+      changed = true;
+    }
+  } else if (bone.kind === 'head') {
+    if (Math.abs(Number(pose.lean) || 0) > 1e-4) {
+      pushUndoSnapshot();
+      pose.lean = 0;
+      changed = true;
+    }
+  } else {
+    const raw = pose.joints?.[bone.id];
+    const hasKey = Boolean(pose.joints && Object.prototype.hasOwnProperty.call(pose.joints, bone.id));
+    if (wireHasBend(raw) || hasKey) {
+      pushUndoSnapshot();
+      const nextJoints = { ...(pose.joints || {}) };
+      delete nextJoints[bone.id];
+      pose.joints = nextJoints;
+      changed = true;
+    }
+  }
+
+  state.lastWireStraightenAt = performance.now();
+  if (changed) {
+    markFrameDirty(state.currentFrameIndex);
+    setDirty(true);
+    renderCurrentFrame({ interactive: false });
+    syncPoseControls();
+    syncBoneControls();
+  } else {
+    renderOverlay();
+  }
+  thup(0.55);
+  toast(`Straightened ${bone.name || 'wire'}`);
+  return true;
+}
+
+function onOverlayDoubleClick(e) {
+  if (!engine || !overlay || state.playing) return;
+  if (performance.now() - state.lastWireStraightenAt < 400) return;
+  if (
+    state.mode !== 'pro' ||
+    !state.showBones ||
+    (state.tool !== 'pose' && state.tool !== 'rig') ||
+    !state.selectedActorId ||
+    typeof overlay.hitTestBone !== 'function'
+  ) {
+    return;
+  }
+  const [sx, sy] = getOverlayCssPoint(e, true);
+  const skel = state.cachedSkeleton?.actorId === state.selectedActorId
+    ? state.cachedSkeleton
+    : (typeof engine.projectActorSkeleton === 'function'
+        ? (state.cachedSkeleton = engine.projectActorSkeleton(state.selectedActorId, state.overlayRect))
+        : null);
+  const boneHit = overlay.hitTestBone(sx, sy, skel);
+  if (!boneHit) return;
+  e.preventDefault();
+  straightenWire(state.selectedActorId, boneHit);
+}
+
 function onOverlayPointerDown(e) {
   if (e.button !== 0 || !engine || !overlay) return;
   if (state.playing) stopPlayback();
@@ -1198,21 +1513,86 @@ function onOverlayPointerDown(e) {
           : null);
     const boneHit = overlay.hitTestBone(sx, sy, skel);
     if (boneHit && state.selectedActorId) {
-      pushUndoSnapshot();
+      // Touch double-tap straightens the wire cleanly (dblclick doesn't fire reliably on touch-action:none)
+      const now = performance.now();
+      if (
+        e.pointerType === 'touch' &&
+        state.lastBoneTap &&
+        state.lastBoneTap.boneId === boneHit.id &&
+        now - state.lastBoneTap.time < 360 &&
+        Math.hypot(sx - state.lastBoneTap.x, sy - state.lastBoneTap.y) < 26
+      ) {
+        state.lastBoneTap = null;
+        straightenWire(state.selectedActorId, boneHit);
+        return;
+      }
+      state.lastBoneTap = { time: now, x: sx, y: sy, boneId: boneHit.id };
+
       const frame = currentFrame();
       const pose = ensurePose(frame, state.selectedActorId);
-      pose.joints = { ...(pose.joints || {}) };
+      const restNodes = Array.isArray(boneHit.restNodes) && boneHit.restNodes.length >= 2
+        ? boneHit.restNodes
+        : null;
+      const useWireIK =
+        isBendableWireKind(boneHit.kind) &&
+        restNodes !== null &&
+        restNodes.length >= 3 &&
+        typeof engine.clientToActorBoneLocal === 'function';
+
+      let angles = null;
+      let segIndex = 0;
+      let segT = 1;
+      let grabOffset = [0, 0];
+      let buckleSign = 1;
+
+      if (useWireIK) {
+        const segCount = restNodes.length - 1;
+        const rawJoint = pose.joints?.[boneHit.id] ?? boneHit.angles;
+        angles = parseWireAngles(rawJoint, segCount);
+        segIndex = clampNum(
+          Number.isFinite(boneHit.segmentIndex) ? boneHit.segmentIndex : segCount - 1,
+          0,
+          segCount - 1,
+          segCount - 1
+        );
+        segT = boneHit.hitKind === 'wire'
+          ? clampNum(boneHit.segmentT, 0.08, 1, 0.5)
+          : 1;
+        const fkPts = evalWireFK(restNodes, angles);
+        const qx = fkPts[segIndex][0] + segT * (fkPts[segIndex + 1][0] - fkPts[segIndex][0]);
+        const qy = fkPts[segIndex][1] + segT * (fkPts[segIndex + 1][1] - fkPts[segIndex][1]);
+        const ptr0 = engine.clientToActorBoneLocal(state.selectedActorId, e.clientX, e.clientY, state.overlayRect);
+        if (Array.isArray(ptr0) && Number.isFinite(ptr0[0]) && Number.isFinite(ptr0[1])) {
+          grabOffset = [qx - ptr0[0], qy - ptr0[1]];
+        }
+        const tipRest = restNodes[restNodes.length - 1];
+        buckleSign = (tipRest[0] - restNodes[0][0]) >= 0 ? 1 : -1;
+      }
+
       state.activeBoneId = boneHit.id;
+      state.activeBoneHit = boneHit;
       state.hoverBoneId = null;
+      state.hoverBoneHit = null;
       state.hoverHandle = null;
       state.drag = {
         kind: 'bone',
         pointerId: e.pointerId,
         actorId: state.selectedActorId,
         bone: boneHit,
+        startSx: sx,
+        startSy: sy,
         startAngle: Number(boneHit.angle) || 0,
         startPointerAngle: Math.atan2(sy - boneHit.y0, sx - boneHit.x0),
         flipX: Boolean(skel?.flipX),
+        useWireIK,
+        restNodes,
+        angles,
+        segIndex,
+        segT,
+        grabOffset,
+        buckleSign,
+        undoPushed: false,
+        moved: false,
         mutated: false
       };
       renderOverlay({ interactive: true });
@@ -1227,10 +1607,10 @@ function onOverlayPointerDown(e) {
     }
     const actorId = hit?.actorId || state.selectedActorId;
     if (!actorId) {
-      toast('Select or click a puppet first to draw a bone.');
+      toast('Select or click a puppet first to draw a wire.');
       return;
     }
-    state.boneDraft = { x0: sx, y0: sy, x1: sx, y1: sy };
+    state.boneDraft = { points: [[sx, sy]], x0: sx, y0: sy, x1: sx, y1: sy };
     state.drag = {
       kind: 'rig-draw',
       pointerId: e.pointerId,
@@ -1242,7 +1622,9 @@ function onOverlayPointerDown(e) {
       clientX0: e.clientX,
       clientY0: e.clientY,
       clientX1: e.clientX,
-      clientY1: e.clientY
+      clientY1: e.clientY,
+      cssPoints: [[sx, sy]],
+      clientPoints: [[e.clientX, e.clientY]]
     };
     renderOverlay({ interactive: true });
     return;
@@ -1478,15 +1860,29 @@ function applyOverlayHoverMove(sample) {
     if (state.mode === 'pro' && state.showBones && typeof overlay.hitTestBone === 'function') {
       const nextBone = overlay.hitTestBone(sx, sy, state.cachedSkeleton);
       const nextBoneId = nextBone?.id || null;
-      if (nextBoneId !== state.hoverBoneId) {
+      const prevHit = state.hoverBoneHit;
+      const pinchMoved =
+        nextBone?.hitKind === 'wire' &&
+        (prevHit?.hitKind !== 'wire' ||
+          Math.hypot((nextBone.hx ?? 0) - (prevHit?.hx ?? -999), (nextBone.hy ?? 0) - (prevHit?.hy ?? -999)) >= 1.5);
+      const changed =
+        nextBoneId !== state.hoverBoneId ||
+        nextBone?.hitKind !== prevHit?.hitKind ||
+        nextBone?.nodeIndex !== prevHit?.nodeIndex ||
+        pinchMoved;
+      if (changed) {
         state.hoverBoneId = nextBoneId;
+        state.hoverBoneHit = nextBone || null;
         if (nextBoneId) state.hoverHandle = null;
-        dom['stage-overlay'].style.cursor = nextBoneId ? 'grab' : (state.hoverHandle ? 'grab' : (state.tool === 'rig' ? 'crosshair' : ''));
+        dom['stage-overlay'].style.cursor = nextBoneId
+          ? 'grab'
+          : (state.hoverHandle ? 'grab' : (state.tool === 'rig' ? 'crosshair' : ''));
         renderOverlay();
       }
       if (nextBoneId) return;
-    } else if (state.hoverBoneId) {
+    } else if (state.hoverBoneId || state.hoverBoneHit) {
       state.hoverBoneId = null;
+      state.hoverBoneHit = null;
     }
 
     if (state.tool === 'pose') {
@@ -1510,25 +1906,62 @@ function applyOverlayDragMove(sample) {
   }
 
   if (d.kind === 'bone') {
+    if (!d.moved && Math.hypot(sx - d.startSx, sy - d.startSy) < 3) return;
+    if (!d.undoPushed) {
+      pushUndoSnapshot();
+      d.undoPushed = true;
+    }
     const frame = currentFrame();
     const pose = ensurePose(frame, d.actorId);
-    const delta = normalizeAngle(Math.atan2(sy - d.bone.y0, sx - d.bone.x0) - d.startPointerAngle);
-    const worldDelta = -delta * (d.flipX ? -1 : 1);
     if (d.bone.kind === 'spine') {
       // claydoodle bend > 0 curves the spine toward +X (clockwise on screen)
+      const delta = normalizeAngle(Math.atan2(sy - d.bone.y0, sx - d.bone.x0) - d.startPointerAngle);
+      const worldDelta = -delta * (d.flipX ? -1 : 1);
       pose.bend = round3(clampNum(d.startAngle - worldDelta * 0.65, -0.75, 0.75, 0));
       state.statusPill = `Spine: ${Math.round((pose.bend * 180) / Math.PI)}°`;
     } else if (d.bone.kind === 'head') {
       // hull.rotation.z (lean) > 0 rotates +Y toward -X (counter-clockwise on screen)
+      const delta = normalizeAngle(Math.atan2(sy - d.bone.y0, sx - d.bone.x0) - d.startPointerAngle);
+      const worldDelta = -delta * (d.flipX ? -1 : 1);
       pose.lean = round3(clampNum(d.startAngle + worldDelta, -1.2, 1.2, 0));
       state.statusPill = `Head: ${Math.round((pose.lean * 180) / Math.PI)}°`;
+    } else if (d.useWireIK && d.restNodes) {
+      const ptr = engine.clientToActorBoneLocal(d.actorId, sample.clientX, sample.clientY, state.overlayRect);
+      if (Array.isArray(ptr) && Number.isFinite(ptr[0]) && Number.isFinite(ptr[1])) {
+        const targetX = ptr[0] + d.grabOffset[0];
+        const targetY = ptr[1] + d.grabOffset[1];
+        const nextAngles = solvePipeCleanerIK({
+          restNodes: d.restNodes,
+          angles: d.angles,
+          segIndex: d.segIndex,
+          segT: d.segT,
+          targetX,
+          targetY,
+          buckleSign: d.buckleSign
+        });
+        d.angles = nextAngles;
+        const rounded = nextAngles.map(cleanZero);
+        const nextJoints = { ...(pose.joints || {}) };
+        if (rounded.every((a) => Math.abs(a) < 1e-4)) {
+          delete nextJoints[d.bone.id];
+        } else {
+          nextJoints[d.bone.id] = rounded;
+        }
+        pose.joints = nextJoints;
+        const totalDeg = Math.round((wireTotalAngle(rounded) * 180) / Math.PI);
+        state.statusPill = `${d.bone.name || 'Wire'} — bend anywhere (${totalDeg > 0 ? '+' : ''}${totalDeg}°)`;
+      }
     } else {
+      const delta = normalizeAngle(Math.atan2(sy - d.bone.y0, sx - d.bone.x0) - d.startPointerAngle);
+      const worldDelta = -delta * (d.flipX ? -1 : 1);
       const nextAngle = round3(clampNum(d.startAngle + worldDelta, -2.6, 2.6, 0));
-      if (!pose.joints || typeof pose.joints !== 'object') pose.joints = {};
-      if (Math.abs(nextAngle) < 1e-4) delete pose.joints[d.bone.id];
-      else pose.joints[d.bone.id] = nextAngle;
-      state.statusPill = `${d.bone.name}: ${nextAngle >= 0 ? '+' : ''}${Math.round((nextAngle * 180) / Math.PI)}°`;
+      const nextJoints = { ...(pose.joints || {}) };
+      if (Math.abs(nextAngle) < 1e-4) delete nextJoints[d.bone.id];
+      else nextJoints[d.bone.id] = nextAngle;
+      pose.joints = nextJoints;
+      state.statusPill = `${d.bone.name || 'Wire'}: ${nextAngle >= 0 ? '+' : ''}${Math.round((nextAngle * 180) / Math.PI)}°`;
     }
+    d.moved = true;
     d.mutated = true;
     renderCurrentFrame({ interactive: true });
     return;
@@ -1539,7 +1972,16 @@ function applyOverlayDragMove(sample) {
     d.y1 = sy;
     d.clientX1 = sample.clientX;
     d.clientY1 = sample.clientY;
-    state.boneDraft = { x0: d.x0, y0: d.y0, x1: sx, y1: sy };
+    const lastCss = d.cssPoints[d.cssPoints.length - 1];
+    if (!lastCss || Math.hypot(sx - lastCss[0], sy - lastCss[1]) >= 10) {
+      d.cssPoints.push([sx, sy]);
+      d.clientPoints.push([sample.clientX, sample.clientY]);
+    }
+    const previewPts =
+      lastCss && Math.hypot(sx - lastCss[0], sy - lastCss[1]) > 1
+        ? [...d.cssPoints, [sx, sy]]
+        : d.cssPoints;
+    state.boneDraft = { points: previewPts, x0: d.x0, y0: d.y0, x1: sx, y1: sy };
     renderOverlay({ interactive: true });
     return;
   }
@@ -1685,7 +2127,7 @@ function onOverlayPointerMove(e) {
 
   // Skip hover hit-testing & overlay redraws for touch input when not dragging
   if (e.pointerType === 'touch') return;
-  if (state.tool !== 'behind' && !(state.tool === 'pose' && !state.playing)) return;
+  if (state.tool !== 'behind' && !((state.tool === 'pose' || state.tool === 'rig') && !state.playing)) return;
 
   state.pendingHoverMove = {
     clientX: e.clientX,
@@ -1731,7 +2173,9 @@ function onOverlayPointerUp(e) {
 
   if (d.kind === 'bone') {
     state.activeBoneId = null;
+    state.activeBoneHit = null;
     if (d.mutated) {
+      state.lastBoneTap = null;
       markFrameDirty(state.currentFrameIndex);
       setDirty(true);
       renderCurrentFrame({ interactive: false });
@@ -1745,17 +2189,36 @@ function onOverlayPointerUp(e) {
 
   if (d.kind === 'rig-draw') {
     state.boneDraft = null;
-    const lenPx = Math.hypot(d.x1 - d.x0, d.y1 - d.y0);
-    if (e.type !== 'pointercancel' && lenPx >= 16 && typeof engine?.clientToActorBoneLocal === 'function') {
-      const root = engine.clientToActorBoneLocal(d.actorId, d.clientX0, d.clientY0, overlayRectForRelease);
-      const tip = engine.clientToActorBoneLocal(d.actorId, d.clientX1, d.clientY1, overlayRectForRelease);
-      if (
-        Array.isArray(root) && Array.isArray(tip) &&
-        Number.isFinite(root[0]) && Number.isFinite(root[1]) &&
-        Number.isFinite(tip[0]) && Number.isFinite(tip[1]) &&
-        Math.hypot(tip[0] - root[0], tip[1] - root[1]) > 0.02
-      ) {
-        addBone(d.actorId, { root, tip, radius: 0.28 });
+    const allCss = Array.isArray(d.cssPoints) ? [...d.cssPoints] : [[d.x0, d.y0]];
+    const lastCss = allCss[allCss.length - 1];
+    if (!lastCss || Math.hypot(d.x1 - lastCss[0], d.y1 - lastCss[1]) > 1) {
+      allCss.push([d.x1, d.y1]);
+    }
+    let pathLenPx = 0;
+    for (let i = 1; i < allCss.length; i++) {
+      pathLenPx += Math.hypot(allCss[i][0] - allCss[i - 1][0], allCss[i][1] - allCss[i - 1][1]);
+    }
+    if (e.type !== 'pointercancel' && pathLenPx >= 16 && typeof engine?.clientToActorBoneLocal === 'function') {
+      const allClient = Array.isArray(d.clientPoints) ? [...d.clientPoints] : [[d.clientX0, d.clientY0]];
+      const lastCli = allClient[allClient.length - 1];
+      if (!lastCli || Math.hypot(d.clientX1 - lastCli[0], d.clientY1 - lastCli[1]) > 1) {
+        allClient.push([d.clientX1, d.clientY1]);
+      }
+      const localPts = allClient
+        .map(([cx, cy]) => engine.clientToActorBoneLocal(d.actorId, cx, cy, overlayRectForRelease))
+        .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      const pts = simplifyWirePoints(localPts, 6);
+      let localArc = 0;
+      for (let i = 1; i < pts.length; i++) {
+        localArc += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      }
+      if (pts.length >= 2 && localArc > 0.02) {
+        addBone(d.actorId, {
+          root: pts[0],
+          tip: pts[pts.length - 1],
+          points: pts.length > 2 ? pts : undefined,
+          radius: 0.28
+        });
         return;
       }
     }
@@ -1881,9 +2344,10 @@ function onOverlayPointerLeave() {
   if (state.tool === 'behind') {
     state.behindCursor = null;
     renderOverlay();
-  } else if ((state.hoverHandle || state.hoverBoneId) && !state.drag) {
+  } else if ((state.hoverHandle || state.hoverBoneId || state.hoverBoneHit) && !state.drag) {
     state.hoverHandle = null;
     state.hoverBoneId = null;
+    state.hoverBoneHit = null;
     dom['stage-overlay'].style.cursor = '';
     renderOverlay();
   }
@@ -1901,6 +2365,8 @@ function selectActor(actorId) {
   state.selectedActorId = nextId;
   state.activeBoneId = null;
   state.hoverBoneId = null;
+  state.activeBoneHit = null;
+  state.hoverBoneHit = null;
   state.cachedSkeleton = null;
   syncRightPanelVisibility();
   syncActorListUI();
@@ -1909,26 +2375,47 @@ function selectActor(actorId) {
   renderOverlay();
 }
 
-function setJoint(actorId, boneId, radians, { pushUndo = false, render = true, sync = true, dirty = true } = {}) {
+function setJoint(actorId, boneId, radiansOrArray, { pushUndo = false, render = true, sync = true, dirty = true } = {}) {
   const actor = state.project.cast.find((a) => a.id === actorId);
   if (!actor || !boneId) return null;
   const pose = ensurePose(currentFrame(), actor.id);
-  const val = Number(radians);
-  if (!Number.isFinite(val)) return null;
-  if (pushUndo) pushUndoSnapshot();
 
-  let clamped;
+  let result;
   if (boneId === 'spine') {
-    clamped = round3(clampNum(val, -0.75, 0.75, 0));
-    pose.bend = clamped;
+    const val = Array.isArray(radiansOrArray) ? Number(radiansOrArray[0]) : Number(radiansOrArray);
+    if (!Number.isFinite(val)) return null;
+    if (pushUndo) pushUndoSnapshot();
+    result = cleanZero(clampNum(val, -0.75, 0.75, 0));
+    pose.bend = result;
   } else if (boneId === 'head') {
-    clamped = round3(clampNum(val, -1.2, 1.2, 0));
-    pose.lean = clamped;
-  } else {
-    clamped = round3(clampNum(val, -2.6, 2.6, 0));
+    const val = Array.isArray(radiansOrArray) ? Number(radiansOrArray[0]) : Number(radiansOrArray);
+    if (!Number.isFinite(val)) return null;
+    if (pushUndo) pushUndoSnapshot();
+    result = cleanZero(clampNum(val, -1.2, 1.2, 0));
+    pose.lean = result;
+  } else if (Array.isArray(radiansOrArray)) {
+    const clean = radiansOrArray
+      .slice(0, 6)
+      .map((v) => cleanZero(clampNum(v, -2.6, 2.6, 0)));
+    if (!clean.length) return null;
+    if (pushUndo) pushUndoSnapshot();
     const nextJoints = { ...(pose.joints || {}) };
-    if (Math.abs(clamped) < 1e-4) delete nextJoints[boneId];
-    else nextJoints[boneId] = clamped;
+    if (clean.every((a) => Math.abs(a) < 1e-4)) {
+      delete nextJoints[boneId];
+      result = clean;
+    } else {
+      nextJoints[boneId] = clean;
+      result = clean;
+    }
+    pose.joints = nextJoints;
+  } else {
+    const val = Number(radiansOrArray);
+    if (!Number.isFinite(val)) return null;
+    if (pushUndo) pushUndoSnapshot();
+    result = cleanZero(clampNum(val, -2.6, 2.6, 0));
+    const nextJoints = { ...(pose.joints || {}) };
+    if (Math.abs(result) < 1e-4) delete nextJoints[boneId];
+    else nextJoints[boneId] = result;
     pose.joints = nextJoints;
   }
 
@@ -1941,14 +2428,24 @@ function setJoint(actorId, boneId, radians, { pushUndo = false, render = true, s
     markFrameDirty(state.currentFrameIndex);
     setDirty(true);
   }
-  return clamped;
+  return result;
 }
 
 function addBone(actorId, boneSpec = {}) {
   const actor = state.project.cast.find((a) => a.id === actorId);
   if (!actor) return null;
-  const root = boneSpec.root;
-  const tip = boneSpec.tip;
+  let cleanPoints = null;
+  if (Array.isArray(boneSpec.points) && boneSpec.points.length >= 2) {
+    const pts = [];
+    for (let i = 0; i < boneSpec.points.length && pts.length < 12; i++) {
+      const p = boneSpec.points[i];
+      if (!Array.isArray(p) || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) continue;
+      pts.push([cleanZero(Number(p[0])), cleanZero(Number(p[1]))]);
+    }
+    if (pts.length >= 2) cleanPoints = pts;
+  }
+  const root = cleanPoints ? cleanPoints[0] : boneSpec.root;
+  const tip = cleanPoints ? cleanPoints[cleanPoints.length - 1] : boneSpec.tip;
   if (
     !Array.isArray(root) || !Array.isArray(tip) ||
     !Number.isFinite(Number(root[0])) || !Number.isFinite(Number(root[1])) ||
@@ -1959,10 +2456,13 @@ function addBone(actorId, boneSpec = {}) {
   const bone = {
     id: String(boneSpec.id || makeId('b')),
     name: String(boneSpec.name || nextBoneName(actor)).slice(0, 32),
-    root: [round3(Number(root[0])), round3(Number(root[1]))],
-    tip: [round3(Number(tip[0])), round3(Number(tip[1]))],
+    root: [cleanZero(Number(root[0])), cleanZero(Number(root[1]))],
+    tip: [cleanZero(Number(tip[0])), cleanZero(Number(tip[1]))],
     radius: round3(clampNum(boneSpec.radius ?? 0.28, 0.08, 1.2, 0.28))
   };
+  if (cleanPoints && cleanPoints.length > 2) {
+    bone.points = cleanPoints;
+  }
   pushUndoSnapshot();
   actor.bones = [...(Array.isArray(actor.bones) ? actor.bones : []), bone];
   engine?.syncCast(state.project.cast);
@@ -1971,7 +2471,7 @@ function addBone(actorId, boneSpec = {}) {
   syncBoneControls();
   setDirty(true);
   plop();
-  toast(`Added bone ${bone.name}`);
+  toast(`Added wire ${bone.name}`);
   return bone;
 }
 
@@ -1994,15 +2494,21 @@ function removeBone(actorId, boneId) {
       p.joints = nextJoints;
     }
   }
-  if (state.activeBoneId === jointKey) state.activeBoneId = null;
-  if (state.hoverBoneId === jointKey) state.hoverBoneId = null;
+  if (state.activeBoneId === jointKey) {
+    state.activeBoneId = null;
+    state.activeBoneHit = null;
+  }
+  if (state.hoverBoneId === jointKey) {
+    state.hoverBoneId = null;
+    state.hoverBoneHit = null;
+  }
   engine?.syncCast(state.project.cast);
   markAllFramesDirty();
   renderCurrentFrame({ interactive: false });
   syncBoneControls();
   setDirty(true);
   thup(0.6);
-  toast(`Removed bone ${removed.name || rawId}`);
+  toast(`Removed wire ${removed.name || rawId}`);
   return true;
 }
 
@@ -2019,14 +2525,14 @@ function resetBones(actorId = state.selectedActorId) {
   syncPoseControls();
   syncBoneControls();
   setDirty(true);
-  toast('Bones reset');
+  toast('Straightened all wires');
 }
 
 function clearCustomBones(actorId = state.selectedActorId) {
   const actor = state.project.cast.find((a) => a.id === actorId);
   if (!actor) return;
   if (!Array.isArray(actor.bones) || actor.bones.length === 0) {
-    toast('No custom bones on this puppet yet.');
+    toast('No custom wires on this puppet yet.');
     return;
   }
   pushUndoSnapshot();
@@ -2043,13 +2549,15 @@ function clearCustomBones(actorId = state.selectedActorId) {
   }
   state.activeBoneId = null;
   state.hoverBoneId = null;
+  state.activeBoneHit = null;
+  state.hoverBoneHit = null;
   engine?.syncCast(state.project.cast);
   markAllFramesDirty();
   renderCurrentFrame({ interactive: false });
   syncBoneControls();
   setDirty(true);
   thup(0.6);
-  toast('Cleared custom bones');
+  toast('Cleared custom wires');
 }
 
 function autoRigSelectedActor(actorId = state.selectedActorId) {
@@ -2074,9 +2582,11 @@ function autoRigSelectedActor(actorId = state.selectedActorId) {
   }
   if (state.activeBoneId?.startsWith('bone:') && !validBoneJoints.has(state.activeBoneId)) {
     state.activeBoneId = null;
+    state.activeBoneHit = null;
   }
   if (state.hoverBoneId?.startsWith('bone:') && !validBoneJoints.has(state.hoverBoneId)) {
     state.hoverBoneId = null;
+    state.hoverBoneHit = null;
   }
   state.cachedSkeleton = null;
 
@@ -2088,8 +2598,8 @@ function autoRigSelectedActor(actorId = state.selectedActorId) {
   plop();
   toast(
     nextBones.length > 0
-      ? `Auto-rigged ${nextBones.length} clay ${nextBones.length === 1 ? 'bone' : 'bones'}`
-      : 'No extra limbs detected — use Rig (R) to draw bones'
+      ? `Auto-wired ${nextBones.length} clay ${nextBones.length === 1 ? 'wire' : 'wires'}`
+      : 'No extra limbs detected — use Wire (R) to draw one'
   );
   return nextBones;
 }
@@ -2116,6 +2626,8 @@ function toggleShowBones() {
   if (!state.showBones) {
     state.activeBoneId = null;
     state.hoverBoneId = null;
+    state.activeBoneHit = null;
+    state.hoverBoneHit = null;
     state.cachedSkeleton = null;
   }
   syncBoneToggleButton();
@@ -2139,6 +2651,13 @@ function syncBoneControls() {
     ? rawSkel.bones
     : (Array.isArray(rawSkel) ? rawSkel : []);
 
+  const segCountOf = (b) => {
+    if (Array.isArray(b.restNodes) && b.restNodes.length >= 2) return b.restNodes.length - 1;
+    if (Array.isArray(b.screenNodes) && b.screenNodes.length >= 2) return b.screenNodes.length - 1;
+    if (Array.isArray(b.angles) && b.angles.length >= 1) return b.angles.length;
+    return 1;
+  };
+
   const sig = `${actor.id}::${bones.map((b) => `${b.id}:${b.name}:${b.kind}:${b.removable ? 1 : 0}`).join('|')}`;
   if (list.dataset.bonesSig !== sig) {
     list.innerHTML = '';
@@ -2146,19 +2665,21 @@ function syncBoneControls() {
     if (bones.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'panel-hint';
-      empty.textContent = 'No bones yet — use Rig (R) to draw one on this puppet.';
+      empty.textContent = 'No clay wires yet — use Wire (R) to draw one on this puppet.';
       list.appendChild(empty);
     } else {
       for (const bone of bones) {
         const row = document.createElement('div');
         row.className = 'bone-row';
         row.dataset.boneId = bone.id;
+        row.dataset.segCount = String(segCountOf(bone));
 
-        const minDeg = bone.kind === 'spine' ? -43 : (bone.kind === 'head' ? -68 : -145);
-        const maxDeg = bone.kind === 'spine' ? 43 : (bone.kind === 'head' ? 68 : 145);
+        const bendable = isBendableWireKind(bone.kind);
+        const minDeg = bone.kind === 'spine' ? -43 : (bone.kind === 'head' ? -68 : -160);
+        const maxDeg = bone.kind === 'spine' ? 43 : (bone.kind === 'head' ? 68 : 160);
         const badgeKind = bone.kind === 'spine' || bone.kind === 'head'
           ? 'spine'
-          : (bone.kind === 'bone' ? 'custom' : 'limb');
+          : (bone.kind === 'bone' ? 'custom' : (bone.kind === 'piece' ? 'piece' : 'pull'));
 
         const head = document.createElement('div');
         head.className = 'bone-row-head';
@@ -2180,12 +2701,22 @@ function syncBoneControls() {
         valEl.className = 'bone-row-val';
         rightWrap.appendChild(valEl);
 
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'bone-reset-btn';
+        resetBtn.title = `Straighten ${bone.name || 'wire'}`;
+        resetBtn.setAttribute('aria-label', `Straighten ${bone.name || 'wire'}`);
+        resetBtn.textContent = '↺';
+        resetBtn.hidden = true;
+        resetBtn.addEventListener('click', () => straightenWire(actor.id, bone));
+        rightWrap.appendChild(resetBtn);
+
         if (bone.removable) {
           const delBtn = document.createElement('button');
           delBtn.type = 'button';
           delBtn.className = 'bone-del-btn';
-          delBtn.title = `Remove ${bone.name || 'bone'}`;
-          delBtn.setAttribute('aria-label', `Remove ${bone.name || 'bone'}`);
+          delBtn.title = `Remove ${bone.name || 'wire'}`;
+          delBtn.setAttribute('aria-label', `Remove ${bone.name || 'wire'}`);
           delBtn.textContent = '×';
           delBtn.addEventListener('click', () => removeBone(actor.id, bone.boneId || bone.id));
           rightWrap.appendChild(delBtn);
@@ -2200,6 +2731,7 @@ function syncBoneControls() {
         slider.min = String(minDeg);
         slider.max = String(maxDeg);
         slider.step = '1';
+        slider.setAttribute('aria-label', `${bone.name || bone.id} curl`);
         let pushed = false;
         slider.addEventListener('pointerdown', () => { pushed = false; });
         slider.addEventListener('input', () => {
@@ -2210,7 +2742,10 @@ function syncBoneControls() {
           const deg = Number(slider.value) || 0;
           const rad = (deg * Math.PI) / 180;
           valEl.textContent = `${deg > 0 ? '+' : ''}${Math.round(deg)}°`;
-          setJoint(actor.id, bone.id, rad, { pushUndo: false, render: true, sync: false, dirty: false });
+          resetBtn.hidden = Math.abs(deg) < 1;
+          const segs = Math.max(1, Number(row.dataset.segCount) || 1);
+          const nextVal = bendable && segs > 1 ? distributeCurlAngles(rad, segs) : rad;
+          setJoint(actor.id, bone.id, nextVal, { pushUndo: false, render: true, sync: false, dirty: false });
           if (bone.kind === 'spine' || bone.kind === 'head') syncPoseControls();
         });
         slider.addEventListener('change', () => {
@@ -2229,16 +2764,30 @@ function syncBoneControls() {
   for (const bone of bones) {
     const row = list.querySelector(`.bone-row[data-bone-id="${CSS.escape ? CSS.escape(bone.id) : bone.id}"]`);
     if (!row) continue;
+    row.dataset.segCount = String(segCountOf(bone));
+    const rawJoint = pose.joints?.[bone.id];
     const rad = bone.kind === 'spine'
       ? (Number(pose.bend) || 0)
       : bone.kind === 'head'
         ? (Number(pose.lean) || 0)
-        : (Number(pose.joints?.[bone.id]) || 0);
+        : wireTotalAngle(rawJoint, bone);
+    const isBent = bone.kind === 'spine'
+      ? Math.abs(Number(pose.bend) || 0) > 1e-4
+      : bone.kind === 'head'
+        ? Math.abs(Number(pose.lean) || 0) > 1e-4
+        : wireHasBend(rawJoint);
     const deg = Math.round((rad * 180) / Math.PI);
     const slider = row.querySelector('input[type="range"]');
     const valEl = row.querySelector('.bone-row-val');
-    if (slider && document.activeElement !== slider) slider.value = String(deg);
+    const resetBtn = row.querySelector('.bone-reset-btn');
+    if (slider && document.activeElement !== slider) {
+      const minV = Number(slider.min);
+      const maxV = Number(slider.max);
+      slider.value = String(clampNum(deg, minV, maxV, 0));
+    }
     if (valEl) valEl.textContent = `${deg > 0 ? '+' : ''}${deg}°`;
+    if (resetBtn) resetBtn.hidden = !isBent;
+    row.classList.toggle('active', state.activeBoneId === bone.id);
   }
 
   if (dom['btn-clear-custom-bones']) {
@@ -2807,6 +3356,7 @@ function selectFrame(index) {
   renderCurrentFrame();
   syncTimelineUI();
   syncPoseControls();
+  syncBoneControls();
   syncStageControls();
   syncFrameMotionControls();
   syncCaptionControls();
@@ -3753,6 +4303,8 @@ async function setMode(nextMode, { persist = true } = {}) {
 
   state.activeBoneId = null;
   state.hoverBoneId = null;
+  state.activeBoneHit = null;
+  state.hoverBoneHit = null;
   state.boneDraft = null;
   state.cachedSkeleton = null;
 
@@ -4539,6 +5091,7 @@ function wireEvents() {
     ov.addEventListener('pointerup', onOverlayPointerUp);
     ov.addEventListener('pointercancel', onOverlayPointerUp);
     ov.addEventListener('pointerleave', onOverlayPointerLeave);
+    ov.addEventListener('dblclick', onOverlayDoubleClick);
   }
 
   // Modals

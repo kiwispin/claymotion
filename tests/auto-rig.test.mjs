@@ -473,4 +473,169 @@ describe('rigid-limb branch skinning', () => {
     }
     d.dispose();
   });
+
+  it('curls Cat Tail ([0.5, -0.7, 0.6]) and Pulled Left Arm ([0.4, -0.75, 0.5]) into smooth S-curves with glued beads and zero bleed', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const armPath = [[-0.45, 0.72], [-0.62, 0.80], [-0.82, 0.88], [-0.95, 0.86]];
+    const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+    d.pull(armPath, true);
+    d.setBones(STARTER_CAT_BONES);
+
+    const pos = d.body.mesh.geometry.attributes.position.array;
+    const vLeftEarTip = nearestCoarseVert(d.body, -0.536, 1.215);
+    const vLeftEye = nearestCoarseVert(d.body, -0.343, 0.984);
+    const vRightEye = nearestCoarseVert(d.body, -0.062, 0.978);
+    const vTorso = nearestCoarseVert(d.body, -0.18, 0.65);
+
+    d.pose({ joints: {} });
+    const ear0 = [pos[vLeftEarTip * 3], pos[vLeftEarTip * 3 + 1]];
+    const lEye0 = [pos[vLeftEye * 3], pos[vLeftEye * 3 + 1]];
+    const rEye0 = [pos[vRightEye * 3], pos[vRightEye * 3 + 1]];
+    const torso0 = [pos[vTorso * 3], pos[vTorso * 3 + 1]];
+
+    // 1. Cat Tail S-curve
+    const tailIdx = d.bones.findIndex((b) => b.id === 'tail');
+    const tailRig = d.body.boneRigs[tailIdx];
+    assert.equal(tailRig.restNodes.length, 4, 'Cat Tail should have 4 restNodes (3 segments)');
+    assert.equal(tailRig.segWeights.length, 3, 'Cat Tail should have 3 segWeights');
+
+    d.pose({ joints: { 'bone:tail': [0.5, -0.7, 0.6] } });
+    const tailSkel = d.getSkeleton().find((s) => s.id === 'bone:tail');
+    assert.ok(tailSkel && tailSkel.nodes.length === 4, 'tail skeleton must return 4 posed nodes');
+    assert.deepEqual(tailSkel.angles, [0.5, -0.7, 0.6]);
+    assert.ok(Math.abs(tailSkel.totalAngle - 0.4) < 1e-6);
+    for (let m = 1; m < tailRig.restNodes.length; m++) {
+      const vBead = nearestCoarseVert(d.body, tailRig.restNodes[m][0], tailRig.restNodes[m][1]);
+      const gap = Math.hypot(pos[vBead * 3] - tailSkel.nodes[m][0], pos[vBead * 3 + 1] - tailSkel.nodes[m][1]);
+      assert.ok(gap < 0.035, `Cat Tail node[${m}] skelGap ${gap.toFixed(4)} exceeded 0.035`);
+    }
+    const tailDeform = measureTriDeform(d.body, tailRig.weights);
+    assert.ok(tailDeform.flippedFrontTris <= 4, `Cat Tail S-curve had ${tailDeform.flippedFrontTris} flipped front tris`);
+    assert.ok(Math.hypot(pos[vLeftEarTip * 3] - ear0[0], pos[vLeftEarTip * 3 + 1] - ear0[1]) < 1e-3, 'tail curl moved left ear');
+    assert.ok(Math.hypot(pos[vRightEye * 3] - rEye0[0], pos[vRightEye * 3 + 1] - rEye0[1]) < 1e-3, 'tail curl moved right eye');
+    assert.ok(Math.hypot(pos[vTorso * 3] - torso0[0], pos[vTorso * 3 + 1] - torso0[1]) < 1e-3, 'tail curl moved torso');
+
+    // 2. Pulled Left Arm S-curve
+    const pullRig = d.body.pullRigs[0];
+    assert.equal(pullRig.restNodes.length, 4, 'Pulled Left Arm should have 4 restNodes (3 segments)');
+    assert.equal(pullRig.segWeights.length, 3, 'Pulled Left Arm should have 3 segWeights');
+
+    d.pose({ joints: { 'pull:0': [0.4, -0.75, 0.5] } });
+    const pullSkel = d.getSkeleton().find((s) => s.id === 'pull:0');
+    assert.ok(pullSkel && pullSkel.nodes.length === 4, 'pull:0 skeleton must return 4 posed nodes');
+    assert.deepEqual(pullSkel.angles, [0.4, -0.75, 0.5]);
+    assert.ok(Math.abs(pullSkel.totalAngle - 0.15) < 1e-6);
+    for (let m = 1; m < pullRig.restNodes.length; m++) {
+      const vBead = nearestCoarseVert(d.body, pullRig.restNodes[m][0], pullRig.restNodes[m][1]);
+      const gap = Math.hypot(pos[vBead * 3] - pullSkel.nodes[m][0], pos[vBead * 3 + 1] - pullSkel.nodes[m][1]);
+      assert.ok(gap < 0.035, `Pulled Left Arm node[${m}] skelGap ${gap.toFixed(4)} exceeded 0.035`);
+    }
+    const pullDeform = measureTriDeform(d.body, pullRig.weights);
+    assert.ok(pullDeform.flippedFrontTris <= 4, `Pulled Left Arm S-curve had ${pullDeform.flippedFrontTris} flipped front tris`);
+    assert.ok(Math.hypot(pos[vLeftEarTip * 3] - ear0[0], pos[vLeftEarTip * 3 + 1] - ear0[1]) < 1e-3, 'arm curl moved left ear');
+    assert.ok(Math.hypot(pos[vLeftEye * 3] - lEye0[0], pos[vLeftEye * 3 + 1] - lEye0[1]) < 1e-3, 'arm curl moved left eye');
+    d.dispose();
+  });
+
+  it('bends pure mid-limb elbow ([0, 0.85, 0]) while keeping upper arm (t < 0.25) nearly stationary', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const armPath = [[-0.45, 0.72], [-0.62, 0.80], [-0.82, 0.88], [-0.95, 0.86]];
+    const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+    d.pull(armPath, true);
+    d.setBones(STARTER_CAT_BONES);
+
+    const pos = d.body.mesh.geometry.attributes.position.array;
+    const base = d.body.base;
+    const n0 = d.body.mesh.geometry.split.from;
+    const pullRig = d.body.pullRigs[0];
+
+    d.pose({ joints: {} });
+    const restPos = pos.slice();
+
+    d.pose({ joints: { 'pull:0': [0, 0.85, 0] } });
+    const [rx, ry] = pullRig.restNodes[0];
+    const [tx, ty] = pullRig.restNodes.at(-1);
+    const dx = tx - rx, dy = ty - ry, L = Math.hypot(dx, dy);
+    const ux = dx / L, uy = dy / L;
+
+    let upperMax = 0, upperSum = 0, upperCnt = 0;
+    let distalSum = 0, distalCnt = 0;
+    for (let i = 0; i < n0; i++) {
+      if (pullRig.weights[i] < 0.2) continue;
+      const t = ((base[i * 3] - rx) * ux + (base[i * 3 + 1] - ry) * uy) / L;
+      const move = Math.hypot(pos[i * 3] - restPos[i * 3], pos[i * 3 + 1] - restPos[i * 3 + 1]);
+      if (t > 0.02 && t < 0.25) { upperMax = Math.max(upperMax, move); upperSum += move; upperCnt++; }
+      if (t > 0.65) { distalSum += move; distalCnt++; }
+    }
+    assert.ok(upperCnt > 10 && distalCnt > 10, 'expected upper-arm and distal vertices');
+    const upperAvg = upperSum / upperCnt;
+    const distalAvg = distalSum / distalCnt;
+    assert.ok(upperAvg < 0.015 && upperMax < 0.03, `upper arm moved too much on pure elbow bend (avg=${upperAvg.toFixed(4)}, max=${upperMax.toFixed(4)})`);
+    assert.ok(distalAvg > 0.14, `forearm+hand barely moved on pure elbow bend (avg=${distalAvg.toFixed(4)})`);
+
+    const skel = d.getSkeleton().find((s) => s.id === 'pull:0');
+    for (let m = 1; m < pullRig.restNodes.length; m++) {
+      const vBead = nearestCoarseVert(d.body, pullRig.restNodes[m][0], pullRig.restNodes[m][1]);
+      const gap = Math.hypot(pos[vBead * 3] - skel.nodes[m][0], pos[vBead * 3 + 1] - skel.nodes[m][1]);
+      assert.ok(gap < 0.035, `elbow bend node[${m}] skelGap ${gap.toFixed(4)} exceeded 0.035`);
+    }
+    const { flippedFrontTris } = measureTriDeform(d.body, pullRig.weights);
+    assert.ok(flippedFrontTris <= 4, `pure elbow bend had ${flippedFrontTris} flipped front tris`);
+    d.dispose();
+  });
+
+  it('preserves exact scalar backward compatibility (0.85 === [0.85, 0, 0]) and supports curved b.points + drawn coils', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+    d.setBones(STARTER_CAT_BONES);
+
+    d.pose({ joints: { 'bone:tail': 0.85 } });
+    const posScalar = d.body.mesh.geometry.attributes.position.array.slice();
+    const skelScalar = d.getSkeleton().find((s) => s.id === 'bone:tail');
+
+    d.pose({ joints: { 'bone:tail': [0.85, 0, 0] } });
+    const posArray = d.body.mesh.geometry.attributes.position.array.slice();
+    const skelArray = d.getSkeleton().find((s) => s.id === 'bone:tail');
+
+    let maxDiff = 0;
+    for (let i = 0; i < posScalar.length; i++) maxDiff = Math.max(maxDiff, Math.abs(posScalar[i] - posArray[i]));
+    assert.equal(maxDiff, 0, `scalar 0.85 and [0.85, 0, 0] differed by ${maxDiff}`);
+    assert.deepEqual(skelScalar.nodes, skelArray.nodes);
+    assert.deepEqual(skelScalar.angles, skelArray.angles);
+
+    // Custom curved wire via b.points syncs root/tip and builds 5 restNodes
+    const customPts = [[0.25, 0.54], [0.34, 0.59], [0.43, 0.67], [0.50, 0.78], [0.54, 0.90]];
+    d.setBones([{ id: 'curvy', name: 'Curvy Tail', points: customPts }]);
+    assert.deepEqual(d.bones[0].root, [0.25, 0.54]);
+    assert.deepEqual(d.bones[0].tip, [0.54, 0.90]);
+    assert.equal(d.body.boneRigs[0].restNodes.length, 5);
+    d.pose({ joints: { 'bone:curvy': [0.3, -0.5, 0.4, -0.4] } });
+    const curvySkel = d.getSkeleton().find((s) => s.id === 'bone:curvy');
+    assert.equal(curvySkel.nodes.length, 5);
+    assert.equal(measureTriDeform(d.body, d.body.boneRigs[0].weights).flippedFrontTris, 0);
+
+    // Drawn separate coil (piece:1) gets multi-node wireNodes and bends cleanly
+    d.add({ points: [[-0.45, 0.65], [-0.65, 0.72], [-0.85, 0.78], [-1.05, 0.72]], color: 0x3b84cc, local: true });
+    const coilPiece = d.pieces[1];
+    assert.ok(Array.isArray(coilPiece.wireNodes) && coilPiece.wireNodes.length >= 3, 'drawn coil should expose wireNodes');
+    d.pose({ joints: { 'piece:1': [0.4, -0.7, 0.5] } });
+    const coilSkel = d.getSkeleton().find((s) => s.id === 'piece:1');
+    assert.ok(coilSkel && coilSkel.nodes.length === coilPiece.wireNodes.length);
+    const coilPos = coilPiece.mesh.geometry.attributes.position.array;
+    for (let m = 1; m < coilSkel.restNodes.length; m++) {
+      const vBead = nearestCoarseVert(coilPiece, coilSkel.restNodes[m][0], coilSkel.restNodes[m][1]);
+      const gap = Math.hypot(coilPos[vBead * 3] - coilSkel.nodes[m][0], coilPos[vBead * 3 + 1] - coilSkel.nodes[m][1]);
+      assert.ok(gap < 0.035, `drawn coil node[${m}] skelGap ${gap.toFixed(4)} exceeded 0.035`);
+    }
+    assert.equal(measureTriDeform(coilPiece, coilPiece.wireRig.segWeights[0]).flippedFrontTris, 0);
+
+    // Spine and head keep nodes: [root, tip] and angles: [angle]
+    const spine = d.getSkeleton().find((s) => s.id === 'spine');
+    const head = d.getSkeleton().find((s) => s.id === 'head');
+    assert.equal(spine.nodes.length, 2);
+    assert.equal(spine.angles.length, 1);
+    assert.equal(head.nodes.length, 2);
+    assert.equal(head.angles.length, 1);
+    d.dispose();
+  });
 });

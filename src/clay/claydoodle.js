@@ -134,6 +134,229 @@ const SKIN_DY8 = [-1, -1, -1, 0, 0, 1, 1, 1];
 const SKIN_COST8 = [Math.SQRT2, 1, Math.SQRT2, 1, 1, Math.SQRT2, 1, Math.SQRT2];
 const SKIN_FAN = [-0.45, -0.22, 0, 0.22, 0.45];
 
+function smoothstep01(e0, e1, x) {
+  const d = e1 - e0;
+  if (d <= 1e-7) return x >= e1 ? 1 : 0;
+  const t = clamp((x - e0) / d, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function parseJointAngles(raw, segCount) {
+  const n = max(1, segCount | 0);
+  const out = new Array(n).fill(0);
+  if (Array.isArray(raw)) {
+    const len = min(n, raw.length);
+    for (let i = 0; i < len; i++) {
+      const v = Number(raw[i]);
+      if (Number.isFinite(v)) out[i] = v;
+    }
+  } else {
+    const v = Number(raw);
+    if (Number.isFinite(v)) out[0] = v;
+  }
+  return out;
+}
+
+function isJointActive(raw) {
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const v = Number(raw[i]);
+      if (Number.isFinite(v) && abs(v) > 1e-4) return true;
+    }
+    return false;
+  }
+  const v = Number(raw);
+  return Number.isFinite(v) && abs(v) > 1e-4;
+}
+
+function formatJointKey(raw) {
+  if (Array.isArray(raw)) {
+    const parts = [];
+    for (let i = 0; i < raw.length; i++) {
+      const v = Number(raw[i]);
+      parts.push((Number.isFinite(v) ? v : 0).toFixed(4));
+    }
+    return '[' + parts.join(',') + ']';
+  }
+  return Number(raw).toFixed(4);
+}
+
+function resamplePolyline2D(pts, count) {
+  const m = max(2, count | 0);
+  const len = pts.length;
+  const start = [pts[0][0], pts[0][1]];
+  const end = [pts[len - 1][0], pts[len - 1][1]];
+  const cum = new Float64Array(len);
+  for (let i = 1; i < len; i++) {
+    cum[i] = cum[i - 1] + hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  }
+  const totalArc = cum[len - 1];
+  const nodes = new Array(m);
+  nodes[0] = start;
+  nodes[m - 1] = end;
+  if (totalArc <= 1e-7) {
+    for (let k = 1; k < m - 1; k++) {
+      const f = k / (m - 1);
+      nodes[k] = [start[0] + (end[0] - start[0]) * f, start[1] + (end[1] - start[1]) * f];
+    }
+    return { nodes, totalArc };
+  }
+  let seg = 0;
+  for (let k = 1; k < m - 1; k++) {
+    const target = (k / (m - 1)) * totalArc;
+    while (seg < len - 2 && cum[seg + 1] < target) seg++;
+    const segLen = cum[seg + 1] - cum[seg];
+    const t = segLen > 1e-9 ? clamp((target - cum[seg]) / segLen, 0, 1) : 0;
+    nodes[k] = [
+      pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * t,
+      pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * t
+    ];
+  }
+  return { nodes, totalArc };
+}
+
+function cascadeNodes2D(restNodes, angles) {
+  const M = restNodes.length;
+  const out = new Array(M);
+  for (let i = 0; i < M; i++) out[i] = [restNodes[i][0], restNodes[i][1]];
+  const K = min(M - 1, angles.length);
+  for (let j = K - 1; j >= 0; j--) {
+    const a = angles[j];
+    if (abs(a) <= 1e-6) continue;
+    const ax = restNodes[j][0], ay = restNodes[j][1];
+    const c = cos(a), q = sin(a);
+    for (let m = j + 1; m < M; m++) {
+      const dx = out[m][0] - ax, dy = out[m][1] - ay;
+      out[m][0] = ax + dx * c - dy * q;
+      out[m][1] = ay + dx * q + dy * c;
+    }
+  }
+  return out;
+}
+
+function projectPolylineArc2D(pts, cum, x, y) {
+  let bestD2 = Infinity, bestS = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const ax = pts[i - 1][0], ay = pts[i - 1][1];
+    const ex = pts[i][0] - ax, ey = pts[i][1] - ay;
+    const l2 = ex * ex + ey * ey;
+    const t = l2 > 1e-12 ? clamp(((x - ax) * ex + (y - ay) * ey) / l2, 0, 1) : 0;
+    const dx = x - (ax + ex * t), dy = y - (ay + ey * t);
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestS = cum[i - 1] + (cum[i] - cum[i - 1]) * t;
+    }
+  }
+  return { s: bestS, d2: bestD2 };
+}
+
+function buildPieceWireRig(piece) {
+  if (!piece?.attach || !piece.path || piece.path.length < 2 || !piece.base) return null;
+  const path = piece.path, attach = piece.attach;
+  let attachIdx = 0, bestAD2 = Infinity;
+  for (let i = 0; i < path.length; i++) {
+    const dx = path[i][0] - attach[0], dy = path[i][1] - attach[1], d2 = dx * dx + dy * dy;
+    if (d2 < bestAD2) { bestAD2 = d2; attachIdx = i; }
+  }
+  const fwd = [];
+  for (let i = attachIdx; i < path.length; i++) fwd.push([path[i][0], path[i][1]]);
+  const bwd = [];
+  for (let i = attachIdx; i >= 0; i--) bwd.push([path[i][0], path[i][1]]);
+  const arcOf = (arr) => {
+    let s = 0;
+    for (let i = 1; i < arr.length; i++) s += hypot(arr[i][0] - arr[i - 1][0], arr[i][1] - arr[i - 1][1]);
+    return s;
+  };
+  const fwdArc = arcOf(fwd), bwdArc = arcOf(bwd);
+  const mainPts = fwdArc >= bwdArc ? fwd : bwd;
+  const otherPts = fwdArc >= bwdArc ? bwd : fwd;
+  if (mainPts.length < 2) return null;
+  const mainCum = new Float64Array(mainPts.length);
+  for (let i = 1; i < mainPts.length; i++) {
+    mainCum[i] = mainCum[i - 1] + hypot(mainPts[i][0] - mainPts[i - 1][0], mainPts[i][1] - mainPts[i - 1][1]);
+  }
+  const totalArc = mainCum[mainPts.length - 1];
+  if (totalArc < 1e-4) return null;
+  const otherCum = otherPts.length >= 2 ? new Float64Array(otherPts.length) : null;
+  if (otherCum) {
+    for (let i = 1; i < otherPts.length; i++) {
+      otherCum[i] = otherCum[i - 1] + hypot(otherPts[i][0] - otherPts[i - 1][0], otherPts[i][1] - otherPts[i - 1][1]);
+    }
+  }
+  const M = totalArc < 0.28 ? 3 : totalArc <= 0.72 ? 4 : 5;
+  const { nodes: restNodes } = resamplePolyline2D(mainPts, M);
+  const K = M - 1;
+  const segLen = totalArc / K;
+  const rCoil = max(piece.r || 0.05, 0.025);
+  const h0 = clamp(rCoil * 1.4, 0.035, min(totalArc * 0.30, segLen * 0.85));
+  const hInt = clamp(rCoil * 1.05, 0.035, max(0.035, segLen * 0.65));
+
+  const base = piece.base, n = base.length / 3;
+  const split = piece.mesh?.geometry?.split, n0 = split ? split.from : n;
+  const sMain = new Float32Array(n);
+  const sOther = piece.both && otherCum ? new Float32Array(n) : null;
+  const isMain = new Uint8Array(n);
+  for (let i = 0; i < n0; i++) {
+    const x = base[i * 3], y = base[i * 3 + 1];
+    const pm = projectPolylineArc2D(mainPts, mainCum, x, y);
+    if (otherCum && otherPts.length >= 2) {
+      const po = projectPolylineArc2D(otherPts, otherCum, x, y);
+      if (po.d2 < pm.d2 - 1e-9) {
+        sMain[i] = 0;
+        if (sOther) sOther[i] = po.s;
+        isMain[i] = 0;
+        continue;
+      }
+    }
+    sMain[i] = pm.s;
+    isMain[i] = 1;
+  }
+  if (split) {
+    const ends = split.ends;
+    for (let e = 0, k = n0; k < n; e += 2, k++) {
+      const ea = ends[e], eb = ends[e + 1];
+      sMain[k] = 0.5 * (sMain[ea] + sMain[eb]);
+      if (sOther) sOther[k] = 0.5 * (sOther[ea] + sOther[eb]);
+      isMain[k] = (isMain[ea] || isMain[eb]) ? 1 : 0;
+    }
+  }
+  const segWeights = new Array(K);
+  const w0 = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = isMain[i] ? sMain[i] : (sOther ? sOther[i] : 0);
+    w0[i] = smoothstep01(0, h0, s);
+  }
+  segWeights[0] = w0;
+  const segCenters = [0];
+  const segHalfWidths = [h0];
+  for (let j = 1; j < K; j++) {
+    const sj = j * segLen;
+    segCenters.push(sj);
+    segHalfWidths.push(hInt);
+    const wj = new Float32Array(n);
+    const lo = sj - hInt, hi = sj + hInt;
+    for (let i = 0; i < n; i++) {
+      if (w0[i] > 1e-4 && sMain[i] > lo) {
+        wj[i] = w0[i] * smoothstep01(lo, hi, sMain[i]);
+      }
+    }
+    segWeights[j] = wj;
+  }
+  return {
+    restNodes,
+    segWeights,
+    totalArc,
+    mainPts,
+    mainCum,
+    otherPts: sOther ? otherPts : null,
+    otherCum: sOther ? otherCum : null,
+    both: Boolean(piece.both),
+    segCenters,
+    segHalfWidths
+  };
+}
+
 // Compact 2D silhouette occupancy + interior Euclidean Distance Transform grid for rigid-limb branch skinning.
 // Built once per body sculpt and cached on body._skinGrid.
 function buildBodySkinGrid(body, hasPulls = false) {
@@ -201,11 +424,10 @@ function buildBodySkinGrid(body, hasPulls = false) {
   return { nx, ny, gx0, gy0, cell, occ, dt, rCore, total };
 }
 
-// Compute rigid-limb branch weights via pivot-centered V-barrier + harmonic Laplace collar solve:
-// the V-cut A--R--B always passes directly through pivot R so the entire upper arm, shoulder cap,
-// forearm, and hand stay on the limb side (w = 1.0 past hFwd), while a smooth harmonic collar blends
-// across the joint socket into the stationary torso (w = 0.0) without mid-arm kinks or fold-overs.
-function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], otherTips = []) {
+// Compute multi-node pipe-cleaner wire rigs via pivot-centered V-barrier + harmonic Laplace collar solve:
+// segment 0 keeps the exact proven V-cut A--R--B + 32-SOR harmonic collar (w_branch), while interior beads
+// j = 1..K-1 blend smoothly along a geodesic arc-length field sGrid centered right at each bead restNodes[j].
+function computeWireRigs(body, bones, hasPulls = false, eyes = [], otherTips = []) {
   const grid = body._skinGrid ??= buildBodySkinGrid(body, hasPulls);
   const { nx, ny, gx0, gy0, cell, occ, dt, rCore, total } = grid;
   const base = body.base, n = base.length / 3;
@@ -260,6 +482,11 @@ function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], other
     return best >= 0 ? best : iy * nx + ix;
   };
 
+  const isInsideOcc = (x, y) => {
+    const ix = Math.round((x - gx0) * invCell), iy = Math.round((y - gy0) * invCell);
+    return ix >= 1 && ix < nx - 1 && iy >= 1 && iy < ny - 1 && occ[iy * nx + ix] === 1;
+  };
+
   const castRayExit = (wx, wy, dx, dy) => {
     const step = cell * 0.45, maxS = max(nx, ny) * cell;
     for (let s = step; s < maxS; s += step) {
@@ -285,6 +512,7 @@ function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], other
   const barrier = new Uint8Array(total), owner = new Int8Array(total), bfsQ = new Int32Array(total);
   const dPos = new Float32Array(total), dNeg = new Float32Array(total);
   const pinned = new Uint8Array(total), wGrid = new Float32Array(total), wTmp = new Float32Array(total);
+  const sGrid = new Float32Array(total);
 
   const drawBarrierSeg = (ax, ay, bx, by, tipX, tipY) => {
     const d = hypot(bx - ax, by - ay), steps = max(2, Math.ceil(d / (cell * 0.35)));
@@ -305,11 +533,19 @@ function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], other
 
   const allTipCells = bones.map((b) => toCell(b.tip[0], b.tip[1]));
   const extraTipCells = otherTips.map((t) => toCell(t[0], t[1]));
+  const maxFx = nx - 1.001, maxFy = ny - 1.001;
+  const sampleGrid = (arr, wx, wy) => {
+    const fx = clamp((wx - gx0) * invCell, 0, maxFx);
+    const fy = clamp((wy - gy0) * invCell, 0, maxFy);
+    const ix = fx | 0, iy = fy | 0, a = fx - ix, b2 = fy - iy;
+    const q = iy * nx + ix;
+    return (arr[q] * (1 - a) + arr[q + 1] * a) * (1 - b2) + (arr[q + nx] * (1 - a) + arr[q + nx + 1] * a) * b2;
+  };
 
   return bones.map((b, bi) => {
     const [rx, ry] = b.root, [tx, ty] = b.tip, L = hypot(tx - rx, ty - ry);
     const w = new Float32Array(n);
-    if (L < 1e-3) return w;
+    if (L < 1e-3) return { weights: w, restNodes: [[rx, ry], [tx, ty]], segWeights: [w], totalArc: 0 };
     const rootIdx = toCell(rx, ry), tipIdx = allTipCells[bi];
     const tipX = gx0 + (tipIdx % nx) * cell, tipY = gy0 + ((tipIdx / nx) | 0) * cell;
 
@@ -547,21 +783,204 @@ function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], other
     }
     wGrid.set(wTmp);
 
-    // 7. Bilinearly sample onto coarse mesh vertices and propagate to refine() midpoints for bake().
-    const maxFx = nx - 1.001, maxFy = ny - 1.001;
+    // 7. Bilinearly sample w_branch (segment 0) onto coarse mesh vertices and propagate to refine() midpoints.
     for (let i = 0; i < n0; i++) {
-      const fx = clamp((base[i * 3] - gx0) * invCell, 0, maxFx);
-      const fy = clamp((base[i * 3 + 1] - gy0) * invCell, 0, maxFy);
-      const ix = fx | 0, iy = fy | 0, a = fx - ix, b2 = fy - iy;
-      const q = iy * nx + ix;
-      const val = (wGrid[q] * (1 - a) + wGrid[q + 1] * a) * (1 - b2) + (wGrid[q + nx] * (1 - a) + wGrid[q + nx + 1] * a) * b2;
+      const val = sampleGrid(wGrid, base[i * 3], base[i * 3 + 1]);
       if (val > 1e-4) w[i] = val;
     }
     if (split) {
       const ends = split.ends;
       for (let e = 0, k = n0; k < n; e += 2, k++) w[k] = 0.5 * (w[ends[e]] + w[ends[e + 1]]);
     }
-    return w;
+
+    // 8. Resample M evenly-spaced restNodes along the smooth centerline (user curve / pull path / medial axis).
+    const hasUserCurve = Array.isArray(b.points) && b.points.length >= 3;
+    let centerPts;
+    if (hasUserCurve) {
+      centerPts = [[rx, ry]];
+      for (let i = 1; i < b.points.length - 1; i++) {
+        const pt = b.points[i];
+        if (isInsideOcc(pt[0], pt[1])) {
+          centerPts.push([pt[0], pt[1]]);
+        } else {
+          const ci = toCell(pt[0], pt[1]);
+          centerPts.push([gx0 + (ci % nx) * cell, gy0 + ((ci / nx) | 0) * cell]);
+        }
+      }
+      centerPts.push([tx, ty]);
+    } else if (Array.isArray(b.path) && b.path.length >= 2) {
+      centerPts = [[rx, ry]];
+      for (let i = 1; i < b.path.length - 1; i++) {
+        const pt = b.path[i];
+        if (isInsideOcc(pt[0], pt[1])) {
+          centerPts.push([pt[0], pt[1]]);
+        } else {
+          const ci = toCell(pt[0], pt[1]);
+          centerPts.push([gx0 + (ci % nx) * cell, gy0 + ((ci / nx) | 0) * cell]);
+        }
+      }
+      centerPts.push([tx, ty]);
+    } else {
+      centerPts = [[rx, ry]];
+      for (let i = 1; i < pLen - 1; i++) centerPts.push([px[i], py[i]]);
+      centerPts.push([tx, ty]);
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 1; i < centerPts.length - 1; i++) {
+          const sx = centerPts[i][0] * 0.5 + (centerPts[i - 1][0] + centerPts[i + 1][0]) * 0.25;
+          const sy = centerPts[i][1] * 0.5 + (centerPts[i - 1][1] + centerPts[i + 1][1]) * 0.25;
+          if (isInsideOcc(sx, sy)) { centerPts[i][0] = sx; centerPts[i][1] = sy; }
+        }
+      }
+    }
+    let centerArc = 0;
+    for (let i = 1; i < centerPts.length; i++) {
+      centerArc += hypot(centerPts[i][0] - centerPts[i - 1][0], centerPts[i][1] - centerPts[i - 1][1]);
+    }
+    const wireArc = max(centerArc, L);
+    let M = wireArc < 0.28 ? 3 : wireArc <= 0.72 ? 4 : 5;
+    if (hasUserCurve) M = max(M, min(6, b.points.length));
+    const { nodes: restNodes } = resamplePolyline2D(centerPts, M);
+    const K = M - 1;
+
+    // 9. Compute centerline-orthogonal geodesic arc-length field sGrid across ALL of owner === 1:
+    // multi-source Dijkstra from the smooth centerline centerPts inside owner === 1 gives every limb cell
+    // the exact centerline arc-length of its geodesically closest centerline point (perpendicular to curved
+    // tails and slanted shoulders, never leaking outside owner === 1), followed by light in-limb smoothing.
+    const sDist = dPos; // reuse scratch Float32Array(total)
+    sDist.fill(INF); sGrid.fill(0); visited.fill(0); hSize = 0;
+    let cumArc = 0;
+    const seedCenterPt = (wx, wy, sVal) => {
+      const ix = clamp(Math.round((wx - gx0) * invCell), 1, nx - 2);
+      const iy = clamp(Math.round((wy - gy0) * invCell), 1, ny - 2);
+      const q = iy * nx + ix;
+      if (occ[q] && (owner[q] === 1 || barrier[q])) {
+        if (sDist[q] > 0) {
+          sDist[q] = 0; sGrid[q] = sVal; hPush(0, q);
+        }
+      }
+    };
+    seedCenterPt(centerPts[0][0], centerPts[0][1], 0);
+    for (let i = 1; i < centerPts.length; i++) {
+      const ax = centerPts[i - 1][0], ay = centerPts[i - 1][1];
+      const bx = centerPts[i][0], by = centerPts[i][1];
+      const segL = hypot(bx - ax, by - ay);
+      const steps = max(1, Math.ceil(segL / (cell * 0.45)));
+      for (let st = 1; st <= steps; st++) {
+        const f = st / steps;
+        seedCenterPt(ax + (bx - ax) * f, ay + (by - ay) * f, cumArc + segL * f);
+      }
+      cumArc += segL;
+    }
+    if (hSize === 0 && occ[tipIdx]) {
+      sDist[tipIdx] = 0; sGrid[tipIdx] = wireArc; hPush(0, tipIdx);
+    }
+    while (hSize > 0) {
+      const u = hPop();
+      if (visited[u]) continue;
+      visited[u] = 1;
+      const du = sDist[u], su = sGrid[u], ux = u % nx, uy = (u / nx) | 0;
+      for (let k = 0; k < 8; k++) {
+        const dx = SKIN_DX8[k], dy = SKIN_DY8[k], vx = ux + dx, vy = uy + dy;
+        if (vx < 0 || vx >= nx || vy < 0 || vy >= ny) continue;
+        const v = vy * nx + vx;
+        if (!occ[v] || visited[v] || owner[v] !== 1) continue;
+        if (dx !== 0 && dy !== 0 && !occ[uy * nx + vx] && !occ[vy * nx + ux]) continue;
+        const nd = du + SKIN_COST8[k] * cell;
+        if (nd < sDist[v]) { sDist[v] = nd; sGrid[v] = su; hPush(nd, v); }
+      }
+    }
+    // Collect owner === 1 cells once for fast smoothing and per-bead harmonic Laplace solves.
+    const limbCells = [];
+    for (let i = 0; i < total; i++) {
+      if (occ[i] && owner[i] === 1) limbCells.push(i);
+    }
+    // Gentle in-limb smoothing removes Voronoi seams on concave bends while preserving endpoints.
+    for (let iter = 0; iter < 6; iter++) {
+      for (let k = 0; k < limbCells.length; k++) {
+        const q = limbCells[k];
+        if (sDist[q] === 0) continue; // keep centerline cells exact
+        let sum = 0, cnt = 0;
+        if (occ[q - 1] && (owner[q - 1] === 1 || barrier[q - 1])) { sum += sGrid[q - 1]; cnt++; }
+        if (occ[q + 1] && (owner[q + 1] === 1 || barrier[q + 1])) { sum += sGrid[q + 1]; cnt++; }
+        if (occ[q - nx] && (owner[q - nx] === 1 || barrier[q - nx])) { sum += sGrid[q - nx]; cnt++; }
+        if (occ[q + nx] && (owner[q + nx] === 1 || barrier[q + nx])) { sum += sGrid[q + nx]; cnt++; }
+        if (cnt) sGrid[q] = sGrid[q] * 0.5 + (sum / cnt) * 0.5;
+      }
+    }
+
+    // Solve per-bead harmonic Laplace collar segWeights[j] (j = 1..K-1) centered right at restNodes[j]:
+    // harmonic weights minimize max |∇w| over [sj - hj, sj + hj] with Neumann BC on the silhouette,
+    // preventing inner-crease triangle flips even on thick clay hips/elbows while hitting 0/1 at adjacent beads.
+    const segLen = wireArc / K;
+    const segWeights = new Array(K);
+    segWeights[0] = w;
+    for (let j = 1; j < K; j++) {
+      const sj = (j / K) * wireArc;
+      const beadCell = toCell(restNodes[j][0], restNodes[j][1]);
+      const rAtBead = max(rLimb, dt[beadCell]);
+      const hj = clamp(rAtBead * 0.90, cell * 2.2, max(cell * 2.2, segLen * 0.88));
+      const lo = sj - hj, hi = sj + hj, invBand = 1 / (hi - lo);
+
+      wGrid.fill(0);
+      const bandCells = [];
+      for (let k = 0; k < limbCells.length; k++) {
+        const q = limbCells[k];
+        const sq = sGrid[q];
+        if (sq >= hi) {
+          wGrid[q] = 1;
+        } else if (sq <= lo) {
+          wGrid[q] = 0;
+        } else {
+          wGrid[q] = clamp((sq - lo) * invBand, 0, 1);
+          bandCells.push(q);
+        }
+      }
+      for (let iter = 0; iter < 24; iter++) {
+        for (let k = 0; k < bandCells.length; k++) {
+          const q = bandCells[k];
+          let sum = 0, cnt = 0;
+          if (occ[q - 1]) { sum += wGrid[q - 1]; cnt++; }
+          if (occ[q + 1]) { sum += wGrid[q + 1]; cnt++; }
+          if (occ[q - nx]) { sum += wGrid[q - nx]; cnt++; }
+          if (occ[q + nx]) { sum += wGrid[q + nx]; cnt++; }
+          if (cnt) wGrid[q] = clamp(wGrid[q] + omega * (sum / cnt - wGrid[q]), 0, 1);
+        }
+      }
+      // Extrapolate 1 cell beyond occ so rim vertices sample cleanly without edge drop-off.
+      wTmp.set(wGrid);
+      for (let jj = 1; jj < ny - 1; jj++) {
+        const row = jj * nx;
+        for (let ii = 1; ii < nx - 1; ii++) {
+          const q = row + ii;
+          if (occ[q]) continue;
+          let sum = 0, cnt = 0;
+          for (let k = 0; k < 8; k++) {
+            const ni = (jj + SKIN_DY8[k]) * nx + (ii + SKIN_DX8[k]);
+            if (occ[ni]) { sum += wGrid[ni]; cnt++; }
+          }
+          if (cnt) wTmp[q] = sum / cnt;
+        }
+      }
+      wGrid.set(wTmp);
+
+      const wj = new Float32Array(n);
+      for (let i = 0; i < n0; i++) {
+        const wb = w[i];
+        if (wb > 1e-4) {
+          const val = wb * sampleGrid(wGrid, base[i * 3], base[i * 3 + 1]);
+          if (val > 1e-4) wj[i] = val;
+        }
+      }
+      if (split) {
+        const ends = split.ends;
+        for (let e = 0, k = n0; k < n; e += 2, k++) {
+          wj[k] = 0.5 * (wj[ends[e]] + wj[ends[e + 1]]);
+        }
+      }
+      segWeights[j] = wj;
+    }
+
+    return { weights: w, restNodes, segWeights, totalArc: wireArc };
   });
 }
 
@@ -1045,17 +1464,26 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     if (gpu) wire(mesh, piece === body && Boolean(body.swing));
   };
 
-  // Precompute rigid-limb branch weights on the body for custom bones so curved/thick limbs rotate solidly.
+  const makePullDefs = () => d.pulls.map((p, k) => ({
+    id: 'pull-' + k,
+    root: p.attach,
+    tip: p.path.at(-1),
+    path: p.line,
+    radius: p.r * 1.4
+  }));
+
+  // Precompute multi-node wire rigs on the body for custom bones so curved/thick limbs bend smoothly.
   const computeBoneWeights = () => {
     if (!body) return;
-    if (!d.bones.length) { body.boneWeights = null; return; }
-    body.boneWeights = computeRigidBoneWeights(
+    if (!d.bones.length) { body.boneWeights = null; body.boneRigs = null; return; }
+    body.boneRigs = computeWireRigs(
       body,
       d.bones,
       d.pulls.length > 0,
       d.head ? [] : d.eyes,
       d.pulls.map((p) => p.path.at(-1))
     );
+    body.boneWeights = body.boneRigs.map((r) => r.weights);
   };
 
   d.setBones = (bones = []) => {
@@ -1063,32 +1491,55 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     const seen = new Set();
     if (Array.isArray(bones)) {
       for (const b of bones) {
-        if (!b || !Array.isArray(b.root) || b.root.length < 2 || !Array.isArray(b.tip) || b.tip.length < 2) continue;
-        const rx = Number(b.root[0]), ry = Number(b.root[1]), tx = Number(b.tip[0]), ty = Number(b.tip[1]);
-        if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        if (!b) continue;
+        let pts = null;
+        if (Array.isArray(b.points) && b.points.length >= 2) {
+          const clean = [];
+          for (const pt of b.points) {
+            if (!Array.isArray(pt) || pt.length < 2) continue;
+            const x = Number(pt[0]), y = Number(pt[1]);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            if (clean.length === 0 || hypot(x - clean.at(-1)[0], y - clean.at(-1)[1]) > 1e-5) {
+              clean.push([x, y]);
+            }
+            if (clean.length >= 12) break;
+          }
+          if (clean.length >= 2) pts = clean;
+        }
+        let rx, ry, tx, ty;
+        if (pts) {
+          [rx, ry] = pts[0];
+          [tx, ty] = pts.at(-1);
+        } else {
+          if (!Array.isArray(b.root) || b.root.length < 2 || !Array.isArray(b.tip) || b.tip.length < 2) continue;
+          rx = Number(b.root[0]); ry = Number(b.root[1]); tx = Number(b.tip[0]); ty = Number(b.tip[1]);
+          if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        }
         const id = String(b.id || `bone-${next.length + 1}`).trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        next.push({
+        const entry = {
           id,
           name: String(b.name || 'Bone').trim().slice(0, 32) || 'Bone',
           root: [rx, ry],
           tip: [tx, ty],
           radius: clamp(Number.isFinite(Number(b.radius)) ? Number(b.radius) : 0.28, 0.08, 1.2)
-        });
+        };
+        if (pts) entry.points = pts;
+        next.push(entry);
       }
     }
     d.bones = next;
     computeBoneWeights();
     if (body && d.pulls.length) {
-      const pullDefs = d.pulls.map((p, k) => ({ id: 'pull-' + k, root: p.attach, tip: p.path.at(-1), radius: p.r * 1.4 }));
-      body.pullJointWeights = computeRigidBoneWeights(
+      body.pullRigs = computeWireRigs(
         body,
-        pullDefs,
+        makePullDefs(),
         true,
         d.head ? [] : d.eyes,
         d.bones.map((b) => b.tip)
       );
+      body.pullJointWeights = body.pullRigs.map((r) => r.weights);
     }
     if (body && d.stuck.length) {
       for (const s of d.stuck) for (const l of s.lumps) {
@@ -1102,7 +1553,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
 
   // Which of the body's points belong to a limb that was pulled out of it, and how far along, so it can wave.
   const loosen = () => {
-    body.swing = body.stride = body.pullJointWeights = null; if (!d.pulls.length) return;
+    body.swing = body.stride = body.pullJointWeights = body.pullRigs = null; if (!d.pulls.length) return;
     const n = body.base.length / 3; body.swing = new Float32Array(n); const tread = body.stride = new Float32Array(n), from = body.from = new Uint8Array(n);
     d.pulls.forEach((p, k) => {
       const firstOut = p.path.findIndex(([x, y]) => !(body.surface?.(x, y) > 0));
@@ -1136,6 +1587,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
         }
       }
       p.attach = a;
+      p.line = line;
       p.reach = max(0.05, ...line.map((q) => hypot(q[0] - a[0], q[1] - a[1])));
       p.leg = p.path.at(-1)[1] < body.bounds[1];               // legs hold still while the arms wave, and the other way round
       const w = p.leg ? tread : body.swing;
@@ -1154,15 +1606,15 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
         if (v > w[i]) { w[i] = v; from[i] = k; }
       }
     });
-    // Connected-branch rigid weights for direct pose.joints['pull:k'] manipulation (cannot jump across air to ears/head).
-    const pullDefs = d.pulls.map((p, k) => ({ id: 'pull-' + k, root: p.attach, tip: p.path.at(-1), radius: p.r * 1.4 }));
-    body.pullJointWeights = computeRigidBoneWeights(
+    // Connected-branch multi-node wire rigs for direct pose.joints['pull:k'] manipulation (cannot jump across air to ears/head).
+    body.pullRigs = computeWireRigs(
       body,
-      pullDefs,
+      makePullDefs(),
       true,
       d.head ? [] : d.eyes,
       d.bones.map((b) => b.tip)
     );
+    body.pullJointWeights = body.pullRigs.map((r) => r.weights);
   };
 
   // A finger never takes the smile off a face: marks fade out where the mouth is.
@@ -1234,6 +1686,8 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     if (piece.on || !over) return; piece.over = over; if (!piece.path) return;
     const from = piece.attach = piece.path[i]; piece.both = min(i, piece.path.length - 1 - i) > piece.path.length * 0.2;
     piece.reach = max(...piece.path.map((p) => hypot(p[0] - from[0], p[1] - from[1])));
+    piece.wireRig = buildPieceWireRig(piece);
+    piece.wireNodes = piece.wireRig?.restNodes ?? null;
   };
 
   // No two people press eyes in the same way: how far apart, how alike, whether there are brows, and the mouth it
@@ -1505,55 +1959,123 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     const { sway, twist, ripple, phase } = P, thick = P.swell * (piece?.pop ?? 1), flat = max(thick, 0.05), wide = 9 / (d.width || 1), foot = d.foot, curl = abs(k) > 1e-4;
     const stride = go ? piece?.stride : null, swing = sway ? piece?.swing : null, both = sw ? piece.both : false, [px = 0, py = 0] = piece?.attach ?? [], far = piece?.reach ?? 1, turn = sw * (both ? 0.6 : 1);
     const joints = P.joints;
+    const collectActiveWire = (rig, raw) => {
+      if (!rig || !isJointActive(raw)) return null;
+      const K = rig.segWeights.length;
+      const angles = parseJointAngles(raw, K);
+      const segs = [];
+      for (let j = K - 1; j >= 0; j--) {
+        if (abs(angles[j]) > 1e-4) {
+          segs.push({ ax: rig.restNodes[j][0], ay: rig.restNodes[j][1], angle: angles[j], weights: rig.segWeights[j], segIndex: j });
+        }
+      }
+      if (!segs.length) return null;
+      return { mask: segs.length === 1 ? segs[0].weights : rig.segWeights[0], segs };
+    };
     let activePulls = null;
-    if (joints && piece === body && body?.pullJointWeights) {
+    if (joints && piece === body && body?.pullRigs) {
       for (let pk = 0; pk < d.pulls.length; pk++) {
-        const a = Number(joints['pull:' + pk]) || 0;
-        const p = d.pulls[pk], pw = body.pullJointWeights[pk];
-        if (abs(a) > 1e-4 && p?.attach && pw) (activePulls ??= []).push({ ax: p.attach[0], ay: p.attach[1], angle: a, weights: pw });
+        const entry = collectActiveWire(body.pullRigs[pk], joints['pull:' + pk]);
+        if (entry) (activePulls ??= []).push(entry);
       }
     }
-    let pieceJ = 0;
+    let activePieceWire = null;
+    let pieceJFallback = 0;
     if (joints && piece && piece !== body && piece.attach && piece.reach && !piece.trunk) {
       const idx = d.pieces.indexOf(piece);
-      if (idx >= 0) { const a = Number(joints['piece:' + idx]) || 0; if (abs(a) > 1e-4) pieceJ = a; }
+      if (idx >= 0) {
+        const raw = joints['piece:' + idx];
+        if (isJointActive(raw)) {
+          if (piece.wireRig) {
+            const entry = collectActiveWire(piece.wireRig, raw);
+            if (entry) activePieceWire = { rig: piece.wireRig, segs: entry.segs };
+          } else {
+            const a = parseJointAngles(raw, 1)[0];
+            if (abs(a) > 1e-4) pieceJFallback = a;
+          }
+        }
+      }
     }
     let activeBones = null;
-    if (joints && piece === body && body?.boneWeights) {
+    if (joints && piece === body && body?.boneRigs) {
       for (let bi = 0; bi < d.bones.length; bi++) {
-        const b = d.bones[bi], a = Number(joints['bone:' + b.id]) || 0;
-        if (abs(a) > 1e-4) (activeBones ??= []).push({ ax: b.root[0], ay: b.root[1], angle: a, weights: body.boneWeights[bi] });
+        const entry = collectActiveWire(body.boneRigs[bi], joints['bone:' + d.bones[bi].id]);
+        if (entry) (activeBones ??= []).push(entry);
       }
     }
     return (x, y, z, nx, ny, nz, out, i = -1) => {
       let v;
-      if (stride && i >= 0 && stride[i]) { const q = tread(x, y, d.pulls[piece.from[i]], stride[i]); x = q[0]; y = q[1]; }
-      if (walk) { const q = tread(x, y, piece, min(1, 1.6 * sqrt((x - px) * (x - px) + (y - py) * (y - py)) / far)); x = q[0]; y = q[1]; }
-      if (swing && i >= 0 && swing[i]) { const at = d.pulls[piece.from[i]].attach, ax = at[0], ay = at[1], a = sway * swing[i] * (ax < 0 ? -1 : 1), dx = x - ax, dy = y - ay, c = cos(a), q = sin(a); x = ax + dx * c - dy * q; y = ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
-      if (sw) { const dx = x - px, dy = y - py, a = turn * ((both ? dx : px) < 0 ? -1 : 1) * min(1, sqrt(dx * dx + dy * dy) / far), c = cos(a), q = sin(a); x = px + dx * c - dy * q; y = py + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
       if (activePulls && i >= 0) {
         for (let pi = 0; pi < activePulls.length; pi++) {
-          const ap = activePulls[pi], pw = ap.weights[i];
-          if (pw > 1e-4) {
-            const a = ap.angle * pw, dx = x - ap.ax, dy = y - ap.ay, c = cos(a), q = sin(a);
-            x = ap.ax + dx * c - dy * q; y = ap.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+          const ap = activePulls[pi];
+          if (ap.mask[i] <= 1e-4) continue;
+          const segs = ap.segs;
+          for (let si = 0; si < segs.length; si++) {
+            const seg = segs[si], pw = seg.weights[i];
+            if (pw > 1e-4) {
+              const a = seg.angle * pw, dx = x - seg.ax, dy = y - seg.ay, c = cos(a), q = sin(a);
+              x = seg.ax + dx * c - dy * q; y = seg.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+            }
           }
         }
       }
-      if (pieceJ) {
+      if (activePieceWire) {
+        const segs = activePieceWire.segs;
+        if (i >= 0) {
+          for (let si = 0; si < segs.length; si++) {
+            const seg = segs[si], pw = seg.weights[i];
+            if (pw > 1e-4) {
+              const a = seg.angle * pw, dx = x - seg.ax, dy = y - seg.ay, c = cos(a), q = sin(a);
+              x = seg.ax + dx * c - dy * q; y = seg.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+            }
+          }
+        } else {
+          // Sticker attached to a drawn coil piece (near === -1): evaluate arc-length at rest (x, y).
+          const rig = activePieceWire.rig;
+          const pm = projectPolylineArc2D(rig.mainPts, rig.mainCum, x, y);
+          let mainSide = true, sOtherVal = 0;
+          if (rig.otherPts && rig.otherCum) {
+            const po = projectPolylineArc2D(rig.otherPts, rig.otherCum, x, y);
+            if (po.d2 < pm.d2 - 1e-9) { mainSide = false; sOtherVal = po.s; }
+          }
+          const w0 = smoothstep01(0, rig.segHalfWidths[0], mainSide ? pm.s : (rig.both ? sOtherVal : 0));
+          if (w0 > 1e-4) {
+            for (let si = 0; si < segs.length; si++) {
+              const seg = segs[si], j = seg.segIndex;
+              let pw;
+              if (j === 0) pw = w0;
+              else if (!mainSide) pw = 0;
+              else pw = w0 * smoothstep01(rig.segCenters[j] - rig.segHalfWidths[j], rig.segCenters[j] + rig.segHalfWidths[j], pm.s);
+              if (pw > 1e-4) {
+                const a = seg.angle * pw, dx = x - seg.ax, dy = y - seg.ay, c = cos(a), q = sin(a);
+                x = seg.ax + dx * c - dy * q; y = seg.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+              }
+            }
+          }
+        }
+      } else if (pieceJFallback) {
         const dx = x - px, dy = y - py, tJ = min(1, sqrt(dx * dx + dy * dy) / max(far * 0.30, 1e-4));
-        const a = pieceJ * (tJ * tJ * (3 - 2 * tJ)), c = cos(a), q = sin(a);
+        const a = pieceJFallback * (tJ * tJ * (3 - 2 * tJ)), c = cos(a), q = sin(a);
         x = px + dx * c - dy * q; y = py + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
       }
       if (activeBones && i >= 0) {
         for (let bi = 0; bi < activeBones.length; bi++) {
-          const ab = activeBones[bi], bw = ab.weights[i];
-          if (bw > 1e-4) {
-            const a = ab.angle * bw, dx = x - ab.ax, dy = y - ab.ay, c = cos(a), q = sin(a);
-            x = ab.ax + dx * c - dy * q; y = ab.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+          const ab = activeBones[bi];
+          if (ab.mask[i] <= 1e-4) continue;
+          const segs = ab.segs;
+          for (let si = 0; si < segs.length; si++) {
+            const seg = segs[si], bw = seg.weights[i];
+            if (bw > 1e-4) {
+              const a = seg.angle * bw, dx = x - seg.ax, dy = y - seg.ay, c = cos(a), q = sin(a);
+              x = seg.ax + dx * c - dy * q; y = seg.ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v;
+            }
           }
         }
       }
+      if (stride && i >= 0 && stride[i]) { const q = tread(x, y, d.pulls[piece.from[i]], stride[i]); x = q[0]; y = q[1]; }
+      if (walk) { const q = tread(x, y, piece, min(1, 1.6 * sqrt((x - px) * (x - px) + (y - py) * (y - py)) / far)); x = q[0]; y = q[1]; }
+      if (swing && i >= 0 && swing[i]) { const at = d.pulls[piece.from[i]].attach, ax = at[0], ay = at[1], a = sway * swing[i] * (ax < 0 ? -1 : 1), dx = x - ax, dy = y - ay, c = cos(a), q = sin(a); x = ax + dx * c - dy * q; y = ay + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
+      if (sw) { const dx = x - px, dy = y - py, a = turn * ((both ? dx : px) < 0 ? -1 : 1) * min(1, sqrt(dx * dx + dy * dy) / far), c = cos(a), q = sin(a); x = px + dx * c - dy * q; y = py + dx * q + dy * c; v = nx * c - ny * q; ny = nx * q + ny * c; nx = v; }
       z *= thick; nz /= flat;
       x *= w; z *= w; y = (y - foot) * s; nx /= w; nz /= w; ny /= s;
       if (ripple) y += ripple * (1 + sin(x * wide + phase)) / 2;             // a hump that travels along something long
@@ -1671,19 +2193,19 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
   let bent = '';
   const hasActiveJoint = (joints) => {
     if (!joints) return false;
-    for (const k in joints) { const v = Number(joints[k]); if (Number.isFinite(v) && abs(v) > 1e-4) return true; }
+    for (const k in joints) if (isJointActive(joints[k])) return true;
     return false;
   };
   const pieceUsesCpuJoint = (piece, joints) => {
     if (!piece || !joints) return false;
     if (piece === body) {
-      for (let k = 0; k < d.pulls.length; k++) if (abs(Number(joints['pull:' + k]) || 0) > 1e-4) return true;
-      for (let bi = 0; bi < d.bones.length; bi++) if (abs(Number(joints['bone:' + d.bones[bi].id]) || 0) > 1e-4) return true;
+      for (let k = 0; k < d.pulls.length; k++) if (isJointActive(joints['pull:' + k])) return true;
+      for (let bi = 0; bi < d.bones.length; bi++) if (isJointActive(joints['bone:' + d.bones[bi].id])) return true;
       return false;
     }
     if (piece.attach && piece.reach && !piece.trunk) {
       const idx = d.pieces.indexOf(piece);
-      if (idx >= 0 && abs(Number(joints['piece:' + idx]) || 0) > 1e-4) return true;
+      if (idx >= 0 && isJointActive(joints['piece:' + idx])) return true;
     }
     return false;
   };
@@ -1691,7 +2213,7 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     const again = !next; next ??= P;
     P = { ...REST, ...next, joints: next.joints && typeof next.joints === 'object' ? next.joints : {} };
     const jointsKey = hasActiveJoint(P.joints)
-      ? Object.keys(P.joints).filter((k) => { const v = Number(P.joints[k]); return Number.isFinite(v) && abs(v) > 1e-4; }).sort().map((k) => `${k}:${Number(P.joints[k]).toFixed(4)}`).join('|')
+      ? Object.keys(P.joints).filter((k) => isJointActive(P.joints[k])).sort().map((k) => `${k}:${formatJointKey(P.joints[k])}`).join('|')
       : '';
     // Somebody who holds still and only looks around needs no bending. pose() by itself is for clay that has changed.
     const as = [P.squash, P.bend, P.sway, P.twist, P.step, P.lift, P.swell, P.ripple, P.ripple && P.phase, jointsKey, ...d.pieces.map((p) => p.pop), ...d.stuck.map((s) => s.pop)].join();
@@ -1724,31 +2246,36 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     if (!body) return out;
     const f = bend(null), o = _bendOut;
     const mapPt = (x, y, z = 0) => { f(x, y, z, 0, 0, 1, o); return [o[0], o[1], o[2]]; };
-    const rot2 = (ax, ay, x, y, a) => {
-      if (abs(a) <= 1e-6) return [x, y];
-      const dx = x - ax, dy = y - ay, c = cos(a), q = sin(a);
-      return [ax + dx * c - dy * q, ay + dx * q + dy * c];
-    };
     const joints = P.joints || {};
     const midY = d.foot + d.height * 0.55;
     const topY = d.foot + d.height * 0.96;
+    const spineRoot = mapPt(0, d.foot, 0), spineTip = mapPt(0, midY, 0), spineAng = Number(P.bend) || 0;
     out.push({
       id: 'spine',
       name: 'Spine',
       kind: 'spine',
-      root: mapPt(0, d.foot, 0),
-      tip: mapPt(0, midY, 0),
-      angle: Number(P.bend) || 0,
+      root: spineRoot,
+      tip: spineTip,
+      nodes: [spineRoot, spineTip],
+      restNodes: [[0, d.foot], [0, midY]],
+      angles: [spineAng],
+      angle: spineAng,
+      totalAngle: spineAng,
       restAngle: 0,
       removable: false
     });
+    const headRoot = mapPt(0, midY, 0), headTip = mapPt(0, topY, 0), headAng = Number(P.lean) || 0;
     out.push({
       id: 'head',
       name: 'Head',
       kind: 'head',
-      root: mapPt(0, midY, 0),
-      tip: mapPt(0, topY, 0),
-      angle: Number(P.lean) || 0,
+      root: headRoot,
+      tip: headTip,
+      nodes: [headRoot, headTip],
+      restNodes: [[0, midY], [0, topY]],
+      angles: [headAng],
+      angle: headAng,
+      totalAngle: headAng,
       restAngle: 0,
       removable: false
     });
@@ -1757,17 +2284,29 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
       if (!p.attach || !p.reach || !p.path?.length) return;
       const tipRaw = p.path.at(-1);
       const id = 'pull:' + k;
-      const angle = Number(joints[id]) || 0;
-      const restAngle = Math.atan2(tipRaw[1] - p.attach[1], tipRaw[0] - p.attach[0]);
-      const [tx, ty] = rot2(p.attach[0], p.attach[1], tipRaw[0], tipRaw[1], angle);
+      const rig = body.pullRigs?.[k];
+      const restNodes = rig?.restNodes?.length >= 2
+        ? rig.restNodes.map(([x, y]) => [x, y])
+        : [[p.attach[0], p.attach[1]], [tipRaw[0], tipRaw[1]]];
+      const K = restNodes.length - 1;
+      const angles = parseJointAngles(joints[id], K);
+      const posed2D = cascadeNodes2D(restNodes, angles);
+      const nodes = posed2D.map(([nx, ny]) => mapPt(nx, ny, 0));
+      let totalAngle = 0;
+      for (let j = 0; j < angles.length; j++) totalAngle += angles[j];
+      const restAngle = Math.atan2(restNodes.at(-1)[1] - restNodes[0][1], restNodes.at(-1)[0] - restNodes[0][0]);
       const label = p.leg ? `Leg ${++pullLegN}` : `Limb ${++pullArmN}`;
       out.push({
         id,
         name: label,
         kind: 'pull',
-        root: mapPt(p.attach[0], p.attach[1], 0),
-        tip: mapPt(tx, ty, 0),
-        angle,
+        root: nodes[0],
+        tip: nodes.at(-1),
+        nodes,
+        restNodes,
+        angles,
+        angle: angles[0],
+        totalAngle,
         restAngle,
         removable: false
       });
@@ -1785,35 +2324,68 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
         }
       }
       const id = 'piece:' + idx;
-      const angle = Number(joints[id]) || 0;
-      const restAngle = Math.atan2(tipRaw[1] - p.attach[1], tipRaw[0] - p.attach[0]);
-      const swayAng = !p.leg ? (Number(P.sway) || 0) * (p.both ? 0.6 : 1) * ((p.both ? tipRaw[0] - p.attach[0] : p.attach[0]) < 0 ? -1 : 1) : 0;
-      const [tx, ty] = rot2(p.attach[0], p.attach[1], tipRaw[0], tipRaw[1], angle + swayAng);
+      const restNodes = p.wireRig?.restNodes?.length >= 2
+        ? p.wireRig.restNodes.map(([x, y]) => [x, y])
+        : [[p.attach[0], p.attach[1]], [tipRaw[0], tipRaw[1]]];
+      const K = restNodes.length - 1;
+      const angles = parseJointAngles(joints[id], K);
+      const posed2D = cascadeNodes2D(restNodes, angles);
+      const endRest = restNodes.at(-1);
+      const swayAng = !p.leg ? (Number(P.sway) || 0) * (p.both ? 0.6 : 1) * ((p.both ? endRest[0] - p.attach[0] : p.attach[0]) < 0 ? -1 : 1) : 0;
+      if (abs(swayAng) > 1e-6) {
+        const ax = restNodes[0][0], ay = restNodes[0][1], c = cos(swayAng), q = sin(swayAng);
+        for (let m = 1; m < posed2D.length; m++) {
+          const dx = posed2D[m][0] - ax, dy = posed2D[m][1] - ay;
+          posed2D[m][0] = ax + dx * c - dy * q;
+          posed2D[m][1] = ay + dx * q + dy * c;
+        }
+      }
+      const nodes = posed2D.map(([nx, ny]) => mapPt(nx, ny, 0));
+      let totalAngle = 0;
+      for (let j = 0; j < angles.length; j++) totalAngle += angles[j];
+      const restAngle = Math.atan2(endRest[1] - restNodes[0][1], endRest[0] - restNodes[0][0]);
       const label = p.leg ? `Leg ${++pieceLegN}` : `Limb ${++pieceArmN}`;
       out.push({
         id,
         name: label,
         kind: 'piece',
-        root: mapPt(p.attach[0], p.attach[1], 0),
-        tip: mapPt(tx, ty, 0),
-        angle,
+        root: nodes[0],
+        tip: nodes.at(-1),
+        nodes,
+        restNodes,
+        angles,
+        angle: angles[0],
+        totalAngle,
         restAngle,
         removable: false
       });
     });
-    for (const b of d.bones) {
+    for (let bi = 0; bi < d.bones.length; bi++) {
+      const b = d.bones[bi];
       const id = 'bone:' + b.id;
-      const angle = Number(joints[id]) || 0;
+      const rig = body.boneRigs?.[bi];
+      const restNodes = rig?.restNodes?.length >= 2
+        ? rig.restNodes.map(([x, y]) => [x, y])
+        : [[b.root[0], b.root[1]], [b.tip[0], b.tip[1]]];
+      const K = restNodes.length - 1;
+      const angles = parseJointAngles(joints[id], K);
+      const posed2D = cascadeNodes2D(restNodes, angles);
+      const nodes = posed2D.map(([nx, ny]) => mapPt(nx, ny, 0));
+      let totalAngle = 0;
+      for (let j = 0; j < angles.length; j++) totalAngle += angles[j];
       const restAngle = Math.atan2(b.tip[1] - b.root[1], b.tip[0] - b.root[0]);
-      const [tx, ty] = rot2(b.root[0], b.root[1], b.tip[0], b.tip[1], angle);
       out.push({
         id,
         name: b.name,
         kind: 'bone',
         boneId: b.id,
-        root: mapPt(b.root[0], b.root[1], 0),
-        tip: mapPt(tx, ty, 0),
-        angle,
+        root: nodes[0],
+        tip: nodes.at(-1),
+        nodes,
+        restNodes,
+        angles,
+        angle: angles[0],
+        totalAngle,
         restAngle,
         removable: true
       });

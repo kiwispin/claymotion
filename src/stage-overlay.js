@@ -341,37 +341,234 @@ function drawMotionPath(ctx, motionPath) {
 const BONE_COLORS = {
   spine: '#38bdf8',
   head: '#38bdf8',
-  pull: '#fb923c',
-  piece: '#fb923c',
-  bone: '#22c55e'
+  pull: '#f97316',
+  piece: '#a855f7',
+  bone: '#10b981'
 };
 
-const BONE_HIT_RADIUS = 20;
+const BONE_HIT_RADIUS = 18;
+const WIRE_SEG_HIT_RADIUS = 14;
 
-function bonePriority(kind) {
-  return kind === 'bone' || kind === 'pull' || kind === 'piece' ? 2 : 1;
+function isBendableWire(kind) {
+  return kind === 'pull' || kind === 'piece' || kind === 'bone';
 }
 
-export function hitTestBone(sx, sy, skeleton) {
-  const bones = skeleton?.bones;
-  if (!Array.isArray(bones) || !bones.length) return null;
+function bonePriority(kind) {
+  return isBendableWire(kind) ? 2 : 1;
+}
+
+function getBoneScreenNodes(b) {
+  if (!b) return null;
+  if (Array.isArray(b.screenNodes) && b.screenNodes.length >= 2) {
+    const out = [];
+    for (let i = 0; i < b.screenNodes.length; i++) {
+      const p = b.screenNodes[i];
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+      out.push({ x: p.x, y: p.y });
+    }
+    return out;
+  }
+  if (
+    Number.isFinite(b.x0) && Number.isFinite(b.y0) &&
+    Number.isFinite(b.x1) && Number.isFinite(b.y1)
+  ) {
+    return [{ x: b.x0, y: b.y0 }, { x: b.x1, y: b.y1 }];
+  }
+  return null;
+}
+
+function getSplineSegmentBezier(nodes, i) {
+  const n = nodes.length;
+  const p0 = nodes[Math.max(0, i - 1)];
+  const p1 = nodes[i];
+  const p2 = nodes[i + 1];
+  const p3 = nodes[Math.min(n - 1, i + 2)];
+  const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  const maxHandle = segLen * 0.45;
+
+  let t1x = (p2.x - p0.x) / 6;
+  let t1y = (p2.y - p0.y) / 6;
+  const l1 = Math.hypot(t1x, t1y);
+  if (l1 > maxHandle && l1 > 1e-6) {
+    const k = maxHandle / l1;
+    t1x *= k;
+    t1y *= k;
+  }
+
+  let t2x = (p3.x - p1.x) / 6;
+  let t2y = (p3.y - p1.y) / 6;
+  const l2 = Math.hypot(t2x, t2y);
+  if (l2 > maxHandle && l2 > 1e-6) {
+    const k = maxHandle / l2;
+    t2x *= k;
+    t2y *= k;
+  }
+
+  return {
+    p1x: p1.x, p1y: p1.y,
+    c1x: p1.x + t1x, c1y: p1.y + t1y,
+    c2x: p2.x - t2x, c2y: p2.y - t2y,
+    p2x: p2.x, p2y: p2.y
+  };
+}
+
+function evalCubicBezier(bez, u) {
+  const m = 1 - u;
+  const m2 = m * m;
+  const u2 = u * u;
+  const a = m2 * m;
+  const b = 3 * m2 * u;
+  const c = 3 * m * u2;
+  const d = u2 * u;
+  return [
+    a * bez.p1x + b * bez.c1x + c * bez.c2x + d * bez.p2x,
+    a * bez.p1y + b * bez.c1y + c * bez.c2y + d * bez.p2y
+  ];
+}
+
+function traceWireSpline(ctx, nodes) {
+  if (!nodes || nodes.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(nodes[0].x, nodes[0].y);
+  if (nodes.length === 2) {
+    ctx.lineTo(nodes[1].x, nodes[1].y);
+    return;
+  }
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const bez = getSplineSegmentBezier(nodes, i);
+    ctx.bezierCurveTo(bez.c1x, bez.c1y, bez.c2x, bez.c2y, bez.p2x, bez.p2y);
+  }
+}
+
+function hitTestBeadPass(sx, sy, bones, tightOnly) {
   let best = null;
   let bestPrio = -1;
   let bestDist = Infinity;
 
   for (let i = 0; i < bones.length; i++) {
     const b = bones[i];
-    if (!b || !Number.isFinite(b.x1) || !Number.isFinite(b.y1)) continue;
-    const dist = Math.hypot(sx - b.x1, sy - b.y1);
-    if (dist > BONE_HIT_RADIUS) continue;
+    const nodes = getBoneScreenNodes(b);
+    if (!nodes) continue;
+    const bendable = isBendableWire(b.kind);
+    if (tightOnly && !bendable) continue;
     const prio = bonePriority(b.kind);
-    if (prio > bestPrio || (prio === bestPrio && dist < bestDist)) {
-      bestPrio = prio;
-      bestDist = dist;
-      best = b;
+    const lastIdx = nodes.length - 1;
+    for (let m = 1; m <= lastIdx; m++) {
+      const p = nodes[m];
+      let hitR = BONE_HIT_RADIUS;
+      if (tightOnly) {
+        const lenPrev = Math.hypot(p.x - nodes[m - 1].x, p.y - nodes[m - 1].y);
+        if (m === lastIdx) {
+          hitR = Math.min(13, lenPrev * 0.38);
+        } else {
+          const lenNext = Math.hypot(nodes[m + 1].x - p.x, nodes[m + 1].y - p.y);
+          hitR = Math.min(10.5, Math.min(lenPrev, lenNext) * 0.32);
+        }
+      }
+      const dist = Math.hypot(sx - p.x, sy - p.y);
+      if (dist > hitR) continue;
+      // Tiny tie-break favors tip bead when two beads sit right on top of each other
+      const effDist = m === lastIdx ? dist - 0.5 : dist;
+      if (prio > bestPrio || (prio === bestPrio && effDist < bestDist)) {
+        bestPrio = prio;
+        bestDist = effDist;
+        best = {
+          ...b,
+          nodeIndex: m,
+          segmentIndex: m - 1,
+          segmentT: 1,
+          hitKind: 'bead',
+          hx: p.x,
+          hy: p.y
+        };
+      }
     }
   }
   return best;
+}
+
+export function hitTestBone(sx, sy, skeleton) {
+  const bones = skeleton?.bones;
+  if (!Array.isArray(bones) || !bones.length) return null;
+
+  // Pass 1: tight direct bead hit for bendable wires so adjacent beads (~31px apart) leave room to grab the wire between them
+  const tightBeadHit = hitTestBeadPass(sx, sy, bones, true);
+  if (tightBeadHit) return tightBeadHit;
+
+  // Pass 2: spline segment hit across all bendable wires so kids can grab & bend ANYWHERE between beads
+  let bestSegDist = Infinity;
+  let bestSegHit = null;
+  const SUB_STEPS = 4;
+
+  for (let i = 0; i < bones.length; i++) {
+    const b = bones[i];
+    if (!isBendableWire(b?.kind)) continue;
+    const nodes = getBoneScreenNodes(b);
+    if (!nodes) continue;
+
+    for (let j = 0; j < nodes.length - 1; j++) {
+      if (nodes.length === 2) {
+        const ax = nodes[0].x;
+        const ay = nodes[0].y;
+        const vx = nodes[1].x - ax;
+        const vy = nodes[1].y - ay;
+        const len2 = vx * vx + vy * vy;
+        const rawT = len2 > 1e-6 ? ((sx - ax) * vx + (sy - ay) * vy) / len2 : 0.5;
+        const t = Math.max(0.08, Math.min(1, rawT));
+        const hx = ax + vx * t;
+        const hy = ay + vy * t;
+        const dist = Math.hypot(sx - hx, sy - hy);
+        if (dist <= WIRE_SEG_HIT_RADIUS && dist < bestSegDist) {
+          bestSegDist = dist;
+          bestSegHit = {
+            ...b,
+            nodeIndex: -1,
+            segmentIndex: j,
+            segmentT: t,
+            hitKind: 'wire',
+            hx,
+            hy
+          };
+        }
+        continue;
+      }
+
+      const bez = getSplineSegmentBezier(nodes, j);
+      let prevX = bez.p1x;
+      let prevY = bez.p1y;
+      for (let s = 1; s <= SUB_STEPS; s++) {
+        const u0 = (s - 1) / SUB_STEPS;
+        const u1 = s / SUB_STEPS;
+        const [curX, curY] = s === SUB_STEPS ? [bez.p2x, bez.p2y] : evalCubicBezier(bez, u1);
+        const vx = curX - prevX;
+        const vy = curY - prevY;
+        const len2 = vx * vx + vy * vy;
+        const localT = len2 > 1e-6 ? Math.max(0, Math.min(1, ((sx - prevX) * vx + (sy - prevY) * vy) / len2)) : 0;
+        const u = u0 + (u1 - u0) * localT;
+        const clampedU = j === 0 ? Math.max(0.08, u) : u;
+        const [hx, hy] = clampedU === u ? [prevX + vx * localT, prevY + vy * localT] : evalCubicBezier(bez, clampedU);
+        const dist = Math.hypot(sx - hx, sy - hy);
+        if (dist <= WIRE_SEG_HIT_RADIUS && dist < bestSegDist) {
+          bestSegDist = dist;
+          bestSegHit = {
+            ...b,
+            nodeIndex: -1,
+            segmentIndex: j,
+            segmentT: clampedU,
+            hitKind: 'wire',
+            hx,
+            hy
+          };
+        }
+        prevX = curX;
+        prevY = curY;
+      }
+    }
+  }
+  if (bestSegHit) return bestSegHit;
+
+  // Pass 3: generous outer bead fallback (18px) for near-misses past tip beads and spine/head beads
+  return hitTestBeadPass(sx, sy, bones, false);
 }
 
 function formatBoneAngleDeg(rad) {
@@ -387,82 +584,138 @@ function clampPillPos(x, y, cssW, cssH, padX = 48, padY = 18) {
   ];
 }
 
-function drawBoneShape(ctx, b, isActive, isHover) {
-  const { x0, y0, x1, y1, kind } = b;
+function evalNodeCurvePoint(nodes, segIndex, segT) {
+  if (!nodes || nodes.length < 2) return null;
+  const j = Math.max(0, Math.min(nodes.length - 2, segIndex | 0));
+  const u = Math.max(0, Math.min(1, Number(segT) || 0));
+  if (nodes.length === 2) {
+    return [
+      nodes[0].x + (nodes[1].x - nodes[0].x) * u,
+      nodes[0].y + (nodes[1].y - nodes[0].y) * u
+    ];
+  }
+  return evalCubicBezier(getSplineSegmentBezier(nodes, j), u);
+}
+
+function drawPinchRing(ctx, x, y, color, isActive) {
+  const r = isActive ? 7 : 6;
+  ctx.save();
+  // Dark contrast outer halo
+  ctx.beginPath();
+  ctx.arc(x, y, r + 1.5, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+
+  // Translucent tactile pinch ring
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = isActive ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.28)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = isActive ? 2.2 : 1.8;
+  ctx.stroke();
+
+  // Center wire tint dot
+  ctx.beginPath();
+  ctx.arc(x, y, isActive ? 2.6 : 2.1, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBoneShape(ctx, b, isActive, isHover, activeBoneHit, hoverBoneHit) {
+  const nodes = getBoneScreenNodes(b);
+  if (!nodes) return;
+  const kind = b.kind;
+  const bendable = isBendableWire(kind);
   const color = BONE_COLORS[kind] || BONE_COLORS.bone;
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const len = Math.hypot(dx, dy);
+  const hot = isActive || isHover;
+  const lastIdx = nodes.length - 1;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Tapered StickMotion-style bone polygon (flat strokes/fills, no shadowBlur)
-  if (len >= 4) {
-    const ux = dx / len;
-    const uy = dy / len;
-    const nx = -uy;
-    const ny = ux;
-    const shoulder = Math.min(len * 0.28, 12);
-    const halfW = Math.max(3.5, Math.min(isActive || isHover ? 7.5 : 6.2, len * 0.12));
-    const sx = x0 + ux * shoulder;
-    const sy = y0 + uy * shoulder;
+  // 1. Soft dark contrast halo (flat stroke, zero shadowBlur for 60fps on iPad Mini)
+  traceWireSpline(ctx, nodes);
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.56)';
+  ctx.lineWidth = bendable ? (hot ? 9 : 7.5) : (hot ? 7.2 : 5.8);
+  ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(sx + nx * halfW, sy + ny * halfW);
-    ctx.lineTo(x1, y1);
-    ctx.lineTo(sx - nx * halfW, sy - ny * halfW);
-    ctx.closePath();
+  // 2. Vibrant pipe-cleaner wire body
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = isActive ? 1 : isHover ? 0.96 : (bendable ? 0.9 : 0.78);
+  ctx.lineWidth = bendable ? (hot ? 5.2 : 4.2) : (hot ? 4 : 3);
+  ctx.stroke();
 
-    // Dark outer halo for contrast on both Night and Paper sets
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
-    ctx.lineWidth = isActive || isHover ? 4.2 : 3.2;
-    ctx.stroke();
+  // 3. Delicate chenille / twisted-wire ribbing along the exact same spline
+  traceWireSpline(ctx, nodes);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = bendable ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.3)';
+  ctx.lineWidth = bendable ? 2.4 : 1.7;
+  ctx.setLineDash([2.5, 4.5]);
+  ctx.stroke();
+  ctx.setLineDash([]);
 
-    ctx.fillStyle = color;
-    ctx.globalAlpha = isActive ? 0.96 : isHover ? 0.9 : 0.72;
-    ctx.fill();
-
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = isActive || isHover ? '#ffffff' : 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = isActive ? 1.8 : 1.25;
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(x0, y0);
-    ctx.lineTo(x1, y1);
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
-    ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    ctx.stroke();
-  }
-
-  // Root pivot ring (r = 4.5px)
+  // Root anchor pin at nodes[0]
+  const root = nodes[0];
+  const rootR = bendable ? 4.5 : 4.2;
   ctx.beginPath();
-  ctx.arc(x0, y0, 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+  ctx.arc(root.x, root.y, rootR, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(x0, y0, 2, 0, Math.PI * 2);
+  ctx.arc(root.x, root.y, 1.8, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
 
-  // Draggable tip joint knob (r = 7.5px, 9px when hovered/active)
-  const tipR = isActive || isHover ? 9 : 7.5;
+  // Soft bend beads along every interior node 1 .. M-2
+  if (bendable && lastIdx >= 2) {
+    for (let m = 1; m < lastIdx; m++) {
+      const p = nodes[m];
+      const beadHot =
+        (isActive && activeBoneHit?.hitKind === 'bead' && activeBoneHit.nodeIndex === m) ||
+        (isHover && hoverBoneHit?.hitKind === 'bead' && hoverBoneHit.nodeIndex === m);
+      const beadR = beadHot ? 7.5 : (hot ? 6.6 : 5.5);
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, beadR + 1.3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, beadR, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = beadHot ? 2.3 : 1.8;
+      ctx.stroke();
+
+      if (beadHot) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+    }
+  }
+
+  // Tip grab bead at nodes[M-1]
+  const tip = nodes[lastIdx];
+  const tipR = bendable ? (hot ? 9.5 : 7.5) : (hot ? 8.5 : 7);
   ctx.beginPath();
-  ctx.arc(x1, y1, tipR + 1.5, 0, Math.PI * 2);
+  ctx.arc(tip.x, tip.y, tipR + 1.5, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(x1, y1, tipR, 0, Math.PI * 2);
+  ctx.arc(tip.x, tip.y, tipR, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
@@ -470,29 +723,44 @@ function drawBoneShape(ctx, b, isActive, isHover) {
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(x1, y1, isActive || isHover ? 2.6 : 2.1, 0, Math.PI * 2);
+  ctx.arc(tip.x, tip.y, hot ? 2.8 : 2.2, 0, Math.PI * 2);
   ctx.fillStyle = '#ffffff';
   ctx.fill();
+
+  // Tactile pinch ring when hovering or dragging directly on a wire segment between beads
+  if (bendable) {
+    if (isActive && activeBoneHit?.id === b.id && activeBoneHit?.hitKind === 'wire') {
+      const livePt = evalNodeCurvePoint(nodes, activeBoneHit.segmentIndex, activeBoneHit.segmentT);
+      if (livePt) drawPinchRing(ctx, livePt[0], livePt[1], color, true);
+    } else if (isHover && !isActive && hoverBoneHit?.id === b.id && hoverBoneHit?.hitKind === 'wire') {
+      if (Number.isFinite(hoverBoneHit.hx) && Number.isFinite(hoverBoneHit.hy)) {
+        drawPinchRing(ctx, hoverBoneHit.hx, hoverBoneHit.hy, color, false);
+      }
+    }
+  }
 
   ctx.restore();
 }
 
-function drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, cssW, cssH) {
+function drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, cssW, cssH, activeBoneHit = null, hoverBoneHit = null) {
   const bones = skeleton?.bones;
   if (!Array.isArray(bones) || !bones.length) return;
 
-  // Draw spine/head under limb/custom bones, and draw hovered/active bone last on top
+  const effActiveId = activeBoneId || activeBoneHit?.id || null;
+  const effHoverId = hoverBoneId || hoverBoneHit?.id || null;
+
+  // Draw spine/head under bendable wires, and draw hovered/active wire last on top
   const ordered = [];
   let activeBone = null;
   let hoverBone = null;
   for (let i = 0; i < bones.length; i++) {
     const b = bones[i];
     if (!b) continue;
-    if (b.id === activeBoneId) {
+    if (b.id === effActiveId) {
       activeBone = b;
       continue;
     }
-    if (b.id === hoverBoneId) {
+    if (b.id === effHoverId) {
       hoverBone = b;
       continue;
     }
@@ -504,60 +772,107 @@ function drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, cssW, cssH) {
 
   for (let i = 0; i < ordered.length; i++) {
     const b = ordered[i];
-    drawBoneShape(ctx, b, b.id === activeBoneId, b.id === hoverBoneId);
+    drawBoneShape(ctx, b, b.id === effActiveId, b.id === effHoverId, activeBoneHit, hoverBoneHit);
   }
 
   if (activeBone) {
-    const label = `${activeBone.name || 'Bone'}  ${formatBoneAngleDeg(activeBone.angle)}`;
-    const [px, py] = clampPillPos(activeBone.x1, activeBone.y1 - 26, cssW, cssH, 54, 18);
+    const nodes = getBoneScreenNodes(activeBone);
+    let ax = activeBone.x1;
+    let ay = activeBone.y1;
+    if (nodes && activeBoneHit?.id === activeBone.id) {
+      if (activeBoneHit.hitKind === 'bead' && nodes[activeBoneHit.nodeIndex]) {
+        ax = nodes[activeBoneHit.nodeIndex].x;
+        ay = nodes[activeBoneHit.nodeIndex].y;
+      } else if (activeBoneHit.hitKind === 'wire') {
+        const pt = evalNodeCurvePoint(nodes, activeBoneHit.segmentIndex, activeBoneHit.segmentT);
+        if (pt) {
+          ax = pt[0];
+          ay = pt[1];
+        }
+      }
+    }
+    const angVal = isBendableWire(activeBone.kind)
+      ? (Number.isFinite(activeBone.totalAngle) ? activeBone.totalAngle : activeBone.angle)
+      : activeBone.angle;
+    const label = `${activeBone.name || 'Wire'}  ${formatBoneAngleDeg(angVal)}`;
+    const [px, py] = clampPillPos(ax, ay - 26, cssW, cssH, 56, 18);
     drawPill(ctx, label, px, py, 'rgba(15, 23, 42, 0.9)', '#ffffff');
   } else if (hoverBone) {
-    const label = hoverBone.name || 'Bone';
-    const [px, py] = clampPillPos(hoverBone.x1, hoverBone.y1 - 24, cssW, cssH, 42, 18);
+    const ax = hoverBoneHit?.id === hoverBone.id && Number.isFinite(hoverBoneHit.hx) ? hoverBoneHit.hx : hoverBone.x1;
+    const ay = hoverBoneHit?.id === hoverBone.id && Number.isFinite(hoverBoneHit.hy) ? hoverBoneHit.hy : hoverBone.y1;
+    const isWireSeg = hoverBoneHit?.id === hoverBone.id && hoverBoneHit?.hitKind === 'wire';
+    const label = isWireSeg ? `${hoverBone.name || 'Wire'} · bend` : (hoverBone.name || 'Wire');
+    const [px, py] = clampPillPos(ax, ay - 24, cssW, cssH, 48, 18);
     drawPill(ctx, label, px, py, 'rgba(15, 23, 42, 0.86)', '#ffffff');
   }
 }
 
 function drawBoneDraft(ctx, draft, cssW, cssH) {
   if (!draft) return;
-  const { x0, y0, x1, y1 } = draft;
-  if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
+  let nodes = null;
+  if (Array.isArray(draft.points) && draft.points.length >= 2) {
+    nodes = [];
+    for (let i = 0; i < draft.points.length; i++) {
+      const pt = draft.points[i];
+      const x = Array.isArray(pt) ? pt[0] : pt?.x;
+      const y = Array.isArray(pt) ? pt[1] : pt?.y;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      nodes.push({ x, y });
+    }
+    if (nodes.length < 2) nodes = null;
+  }
+  if (!nodes) {
+    const { x0, y0, x1, y1 } = draft;
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
+    nodes = [{ x: x0, y: y0 }, { x: x1, y: y1 }];
+  }
+
   const color = BONE_COLORS.bone;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
 
   ctx.save();
   ctx.lineCap = 'round';
-  ctx.setLineDash([6, 5]);
-  ctx.beginPath();
-  ctx.moveTo(x0, y0);
-  ctx.lineTo(x1, y1);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
-  ctx.lineWidth = 6;
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([7, 5]);
+
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.56)';
+  ctx.lineWidth = 7.5;
   ctx.stroke();
+
+  traceWireSpline(ctx, nodes);
   ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 4.2;
+  ctx.stroke();
+
+  ctx.setLineDash([2.5, 4.5]);
+  traceWireSpline(ctx, nodes);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 2;
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Root pivot ring
+  // Root anchor pin
   ctx.beginPath();
-  ctx.arc(x0, y0, 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.arc(first.x, first.y, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  // Tip dot
+  // Tip grab bead
   ctx.beginPath();
-  ctx.arc(x1, y1, 6.5, 0, Math.PI * 2);
+  ctx.arc(last.x, last.y, 7, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  const [px, py] = clampPillPos(x1, y1 - 24, cssW, cssH, 48, 18);
-  drawPill(ctx, 'New bone', px, py, 'rgba(15, 23, 42, 0.88)', '#ffffff');
+  const [px, py] = clampPillPos(last.x, last.y - 24, cssW, cssH, 48, 18);
+  drawPill(ctx, 'New wire', px, py, 'rgba(15, 23, 42, 0.88)', '#ffffff');
   ctx.restore();
 }
 
@@ -637,6 +952,8 @@ export class StageOverlay {
     showBones = false,
     activeBoneId = null,
     hoverBoneId = null,
+    activeBoneHit = null,
+    hoverBoneHit = null,
     boneDraft = null,
     tool = 'pose',
     playing = false,
@@ -775,7 +1092,7 @@ export class StageOverlay {
     }
 
     if (showBones && skeleton?.bones?.length && !playing) {
-      drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, this.cssWidth, this.cssHeight);
+      drawSkeleton(ctx, skeleton, activeBoneId, hoverBoneId, this.cssWidth, this.cssHeight, activeBoneHit, hoverBoneHit);
     }
 
     if (boneDraft && !playing) {

@@ -974,4 +974,109 @@ describe('clay bone rigging (pose.joints and actor.bones)', () => {
       assert.equal(pointInPoly(b.tip[0], b.tip[1]), true, `${b.name} tip ${JSON.stringify(b.tip)} must be inside Clay Cat`);
     }
   });
+
+  it('sanitizes multi-angle joint arrays with clamping, rounding, max-6 cap, and scalar preservation', () => {
+    const p = createDefaultPose({
+      joints: {
+        'bone:tail': [0.4004, -0.7126, 3.9, -4.2, 0.1234, 0.5, 0.99],
+        'bone:arm': [0, 0.85, 0],
+        'bone:scalar': 0.5556,
+        'bone:scalar-clamp': -9,
+        'bone:empty': [],
+        'bone:all-bad': [NaN, Infinity, 'oops', null, false, ''],
+        'bone:mixed': [0.3, NaN, -0.2],
+        'bone:bool': true,
+        'bone:null': null
+      }
+    });
+    assert.deepEqual(p.joints, {
+      'bone:tail': [0.4, -0.713, 2.6, -2.6, 0.123, 0.5],
+      'bone:arm': [0, 0.85, 0],
+      'bone:scalar': 0.556,
+      'bone:scalar-clamp': -2.6,
+      'bone:mixed': [0.3, 0, -0.2]
+    });
+    assert.equal(typeof p.joints['bone:scalar'], 'number');
+
+    const copy = clonePose(p);
+    copy.joints['bone:tail'][1] = 0;
+    assert.equal(p.joints['bone:tail'][1], -0.713);
+  });
+
+  it('interpolates array<->array and scalar<->array joints while keeping scalar<->scalar scalar', () => {
+    const actorId = 'cat';
+    const frames = [
+      createFrame({
+        ease: 'even',
+        poses: {
+          [actorId]: createDefaultPose({
+            joints: {
+              'bone:tail': [0.4, -0.8, 0.6],
+              'bone:arm': 0.6,
+              'bone:leg-l': [0.2, 0.4],
+              'bone:leg-r': 0.4,
+              'bone:only-arr': [0, 0.5]
+            }
+          })
+        }
+      }),
+      createFrame({
+        poses: {
+          [actorId]: createDefaultPose({
+            joints: {
+              'bone:tail': [-0.4, 0.4],
+              'bone:arm': [0, 0.8, -0.4],
+              'bone:leg-l': -0.2,
+              'bone:leg-r': -0.4
+            }
+          })
+        }
+      })
+    ];
+
+    const mid = interpolatePose(frames, 0, 1, 0.5, actorId);
+    assert.deepEqual(mid.joints['bone:tail'], [0, -0.2, 0.3]);
+    assert.deepEqual(mid.joints['bone:arm'], [0.3, 0.4, -0.2]);
+    assert.deepEqual(mid.joints['bone:leg-l'], [0, 0.2]);
+    assert.equal(mid.joints['bone:leg-r'], 0);
+    assert.equal(typeof mid.joints['bone:leg-r'], 'number');
+    assert.deepEqual(mid.joints['bone:only-arr'], [0, 0.25]);
+  });
+
+  it('clones curved bone points, syncs root/tip, caps at 12 points, and updates recipeSignature', () => {
+    // Plain bone keeps exact 5-key shape without points property
+    const straight = cloneBone({ id: 's', name: 'Straight', root: [0.1, 0.2], tip: [0.5, 0.6], radius: 0.22 });
+    assert.deepEqual(straight, { id: 's', name: 'Straight', root: [0.1, 0.2], tip: [0.5, 0.6], radius: 0.22 });
+    assert.equal('points' in straight, false);
+
+    // Curved bone syncs root/tip to first/last point and rounds to 3 decimals
+    const curved = cloneBone({
+      id: 'tail',
+      name: 'Tail',
+      root: [9, 9],
+      tip: [8, 8],
+      radius: 0.24,
+      points: [[0.1004, 0.2006], [0.25, 0.4], [NaN, 0], [0.45, 0.55], [0.6, 0.8]]
+    });
+    assert.deepEqual(curved.points, [[0.1, 0.201], [0.25, 0.4], [0.45, 0.55], [0.6, 0.8]]);
+    assert.deepEqual(curved.root, [0.1, 0.201]);
+    assert.deepEqual(curved.tip, [0.6, 0.8]);
+
+    // Caps points at 12 entries
+    const many = Array.from({ length: 16 }, (_, i) => [i * 0.1, i * 0.05]);
+    const capped = cloneBone({ id: 'coil', name: 'Coil', points: many });
+    assert.equal(capped.points.length, 12);
+    assert.deepEqual(capped.tip, capped.points[11]);
+
+    // Curved point edit changes recipeSignature even when root/tip stay identical
+    const a1 = createActor({
+      id: 'a',
+      bones: [{ id: 'w', name: 'W', root: [0, 0], tip: [1, 0], points: [[0, 0], [0.5, 0.2], [1, 0]] }]
+    });
+    const a2 = createActor({
+      id: 'a',
+      bones: [{ id: 'w', name: 'W', root: [0, 0], tip: [1, 0], points: [[0, 0], [0.5, -0.3], [1, 0]] }]
+    });
+    assert.notEqual(recipeSignature(a1), recipeSignature(a2));
+  });
 });
