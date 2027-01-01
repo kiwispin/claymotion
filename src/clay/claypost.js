@@ -76,18 +76,62 @@ const FINISH = {
     }`,
 };
 
+// Apple WebKit (iOS/iPadOS Safari and all iOS browsers, plus macOS Safari) routes WebGL2 through ANGLE Metal on
+// TBDR GPUs. Three.js r162 resolves multisampled render targets via blitFramebuffer(COLOR | DEPTH) with no
+// resolveDepthBuffer:false option, and 4x MSAA RGBA16F + Depth24 exceeds A15's 32 B/px tile memory — causing
+// moving-edge black zebra/moiré depth/color corruption on iPad Mini. FINISH already runs FXAA on every frame.
+function isAppleMetalWebKit() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const isSafari = /AppleWebKit/.test(ua) && !/Chrome|CriOS|Edg|OPR|Firefox|FxiOS/.test(ua);
+  return isIOS || isSafari;
+}
+
 // Returns { composer, render(frame), set(opts) }. focus: screen height of the sharp band (0 bottom, 1 top).
 // blur: 0 switches the lens off; 2.5 is a believable macro lens; 5 is a strong toy-model look.
 export function clayLens(renderer, scene, camera, { focus = 0.45, band = 0.16, blur = 2.5, vignette = 0.28, grain = 0.03, clear = false, samples = 4 } = {}) {
-  const size = renderer.getSize(new THREE.Vector2());
-  let pr = renderer.getPixelRatio();
+  const bufSize = new THREE.Vector2();
+  const readBufSize = () => {
+    renderer.getDrawingBufferSize(bufSize);
+    return [Math.max(1, Math.floor(bufSize.x)), Math.max(1, Math.floor(bufSize.y))];
+  };
+  const [initW, initH] = readBufSize();
   const gl2 = renderer.capabilities.isWebGL2;
-  const half = gl2 || (renderer.extensions.has('OES_texture_half_float') && renderer.extensions.has('OES_texture_half_float_linear'));
+  const half = gl2
+    ? (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'))
+    : (renderer.extensions.has('OES_texture_half_float') && renderer.extensions.has('OES_texture_half_float_linear'));
   const type = half ? THREE.HalfFloatType : THREE.UnsignedByteType;
-  const useMsaa = gl2 && samples > 0;
-  const rtScene = new THREE.WebGLRenderTarget(size.x * pr, size.y * pr, { type, samples: useMsaa ? samples : 0 });
+  const useMsaa = gl2 && samples > 0 && !isAppleMetalWebKit();
+  const rtScene = new THREE.WebGLRenderTarget(initW, initH, { type, samples: useMsaa ? samples : 0 });
   const composer = new EffectComposer(renderer, rtScene);
   const renderPass = new RenderPass(scene, camera);
+  // Three.js RenderPass clears readBuffer BEFORE calling renderer.render(), which runs shadowMap.render() first
+  // and switches FBOs away and back mid-pass (splitting clear and draw into two Metal render passes whenever
+  // shadows update on motion). Letting renderer.autoClear perform the clear inside renderer.render() ensures
+  // readBuffer is cleared right AFTER shadowMap.render() and right BEFORE scene geometry draws, with depthMask on.
+  const origRenderPass = renderPass.render.bind(renderPass);
+  renderPass.render = (r, writeBuffer, readBuffer, deltaTime, maskActive) => {
+    if (
+      renderPass.clear &&
+      !renderPass.clearDepth &&
+      renderPass.clearColor === null &&
+      renderPass.clearAlpha === null &&
+      renderPass.overrideMaterial === null
+    ) {
+      const oldAutoClear = r.autoClear;
+      r.autoClear = true;
+      r.state?.buffers?.depth?.setMask?.(true);
+      r.setRenderTarget(renderPass.renderToScreen ? null : readBuffer);
+      try {
+        r.render(renderPass.scene, renderPass.camera);
+      } finally {
+        r.autoClear = oldAutoClear;
+      }
+      return;
+    }
+    return origRenderPass(r, writeBuffer, readBuffer, deltaTime, maskActive);
+  };
   const h = new ShaderPass(TILT), v = new ShaderPass(TILT), outPass = new OutputPass(), f = new ShaderPass(FINISH);
   const ownPasses = [renderPass, h, v, outPass, f];
   // On WebGL2 with MSAA, EffectComposer clones renderTarget1 (4x MSAA) onto renderTarget2, making every fullscreen
@@ -169,9 +213,9 @@ export function clayLens(renderer, scene, camera, { focus = 0.45, band = 0.16, b
   set({ focus, band, blur, vignette, grain });
   // Call after renderer.setSize / setPixelRatio.
   const setSize = () => {
-    renderer.getSize(size); pr = renderer.getPixelRatio();
-    composer.setPixelRatio(pr); composer.setSize(size.x, size.y); set({});
+    const [rw, rh] = readBufSize();
+    composer.setPixelRatio(1); composer.setSize(rw, rh); set({});
   };
-  setSize(); // the composer takes its size from rt in device pixels; reset it to CSS pixels x pixel ratio
+  setSize(); // keep render target dimensions exact integer pixels matching the drawing buffer
   return { composer, set, setSize, render(frame = 0) { f.uniforms.uSeed.value = (frame % 101) * 0.731; composer.render(); } };
 }

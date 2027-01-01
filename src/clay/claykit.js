@@ -1411,7 +1411,9 @@ float clayDabs(vec3 p, float pixel, out vec3 slope, out float fine){
       float dragW = smoothstep(0.35, 0.8, clayHash(id + 17.9));
       bool hasPrint = best < 0.2 && pixel * 95.0 / 6.2831 < 0.42 && clayHash(id + 11.3) >= 0.86;
       if (dragW > 0.0 || hasPrint) {
-        float a = clayHash(id + 5.1) * 6.2831, b = clayHash(id + 9.7) * 2.0 - 1.0; vec3 along = normalize(vec3(cos(a), b * 0.7, sin(a))), over = normalize(cross(along, vec3(0.31, 0.9, 0.17)));
+        float a = clayHash(id + 5.1) * 6.2831, b = clayHash(id + 9.7) * 2.0 - 1.0; vec3 along = normalize(vec3(cos(a), b * 0.7, sin(a)));
+        vec3 refUp = abs(along.y) > 0.85 ? vec3(0.9, 0.17, 0.31) : vec3(0.31, 0.9, 0.17);
+        vec3 over = normalize(cross(along, refUp));
         float qOver = dot(q, over), qAlong = dot(q, along);
         if (dragW > 0.0) {
           float drag = clayNoise(vec3(qOver * 17.0, qAlong * 1.6, id.x + id.y * 3.0 + id.z * 7.0)) * (1.0 - smoothstep(0.12, 0.4, pixel * 17.0));
@@ -1479,21 +1481,28 @@ float clayHeight(vec3 p){
   return (smudge + press + pits + prints) * uClayDetail;
 }
 vec3 clayBump(vec3 surfPos, vec3 surfNorm, float h){
+  // Compute all screen-space derivatives unconditionally before any non-uniform branch so Apple Metal 2x2
+  // fragment quads never read undefined helper-lane registers along silhouette edges.
   vec3 sx = dFdx(surfPos), sy = dFdy(surfPos);
-  vec3 r1 = cross(sy, surfNorm), r2 = cross(surfNorm, sx);
-  float det = dot(sx, r1);
-  if (abs(det) < 1e-10) return surfNorm;                      // a pixel off the edge of a triangle has no slope to read
   vec2 dh = vec2(dFdx(h), dFdy(h));
 #ifdef CLAY_HAND
   vec3 hx = dFdx(vClayPos), hy = dFdy(vClayPos);
-  dh = (vec2(dot(claySlope, hx), dot(claySlope, hy)) + vec2(dFdx(clayFine), dFdy(clayFine))) * min(1.0, 0.03 / (length(hx) + length(hy)));       // a sliver of surface seen edge on, not a cliff
+  vec2 dfine = vec2(dFdx(clayFine), dFdy(clayFine));
+#endif
+  vec3 r1 = cross(sy, surfNorm), r2 = cross(surfNorm, sx);
+  float det = dot(sx, r1);
+  if (abs(det) < 1e-10) return surfNorm;                      // a pixel off the edge of a triangle has no slope to read
+#ifdef CLAY_HAND
+  dh = (vec2(dot(claySlope, hx), dot(claySlope, hy)) + dfine) * min(1.0, 0.03 / max(length(hx) + length(hy), 1e-6));       // a sliver of surface seen edge on, not a cliff
 #endif
   vec3 grad = sign(det) * (dh.x * r1 + dh.y * r2);
 #ifdef CLAY_HAND
   grad *= smoothstep(0.12, 0.6, dot(surfNorm, normalize(-surfPos)));   // marks on a surface that turns away would flash
-  grad /= max(1.0, length(grad) / (abs(det) * 0.55 + 1e-12));
+  grad /= max(1.0, length(grad) / (abs(det) * 0.55 + 1e-10));
 #endif
-  return normalize(abs(det) * surfNorm - grad);
+  vec3 bumped = abs(det) * surfNorm - grad;
+  float bLen = length(bumped);
+  return bLen > 1e-10 ? bumped / bLen : surfNorm;
 }
 `;
 
@@ -1513,16 +1522,18 @@ uniform vec2 uClayLamp;
 float clayShadow(sampler2D map, vec2 size, ${/shadowIntensity/.test(chunk) ? 'float strength, ' : ''}float bias, float radius, vec4 coord) {
   if (uClayLamp.x <= 0.0) return getShadow(map, size, ${/shadowIntensity/.test(chunk) ? 'strength, ' : ''}bias, radius, coord);
   vec3 c = coord.xyz / coord.w; c.z += bias;
+  // Compute derivatives before any non-uniform early return so Metal 2x2 quad lanes stay defined.
+  vec3 px = dFdx(c), py = dFdy(c);
   if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
   float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831, depth = 0.0, n = 0.0;
   // how the lit surface itself slopes under the samples, or a wide search would find the table shading the table
-  vec3 px = dFdx(c), py = dFdy(c); float det = px.x * py.y - px.y * py.x;
-  vec2 tilt = abs(det) < 1e-12 ? vec2(0.0) : clamp(vec2(py.y * px.z - px.y * py.z, px.x * py.z - py.x * px.z) / det, -2.5, 2.5);
+  float det = px.x * py.y - px.y * py.x;
+  vec2 tilt = abs(det) < 1e-9 ? vec2(0.0) : clamp(vec2(py.y * px.z - px.y * py.z, px.x * py.z - py.x * px.z) / det, -2.5, 2.5);
   const mat2 goldenRot = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
   vec2 dir0 = vec2(cos(turn), sin(turn)), dir = dir0;
   float rClose = 3.0 / size.x;
   for (int i = 0; i < 12; i++) {
-    float rad = i < 4 ? rClose : sqrt((float(i) - 3.5) / 8.0) * uClayLamp.y;   // the first four look close by, for contact
+    float rad = i < 4 ? rClose : sqrt(max(0.0, float(i) - 3.5) / 8.0) * uClayLamp.y;   // the first four look close by, for contact
     vec2 o = dir * rad; dir = goldenRot * dir;
     float d = unpackRGBAToDepth(texture2D(map, c.xy + o));
     if (d < c.z + dot(tilt, o) - rad * 0.12) { depth += d; n += 1.0; }

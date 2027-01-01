@@ -350,7 +350,7 @@ export class ClayStageEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: webglCanvas,
-      antialias: true,
+      antialias: false,
       alpha: true,
       preserveDrawingBuffer: true
     });
