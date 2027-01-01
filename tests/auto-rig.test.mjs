@@ -285,6 +285,32 @@ describe('rigid-limb branch skinning', () => {
     }
   });
 
+  function measureTriDeform(body, weights) {
+    const base = body.base;
+    const baseN = body.baseN;
+    const pos = body.mesh.geometry.attributes.position.array;
+    const idx = body.mesh.geometry.index.array;
+    let maxEdgeStretch = 0;
+    let flippedFrontTris = 0;
+    for (let k = 0; k < idx.length; k += 3) {
+      const a = idx[k], b = idx[k + 1], c = idx[k + 2];
+      if (weights[a] + weights[b] + weights[c] < 0.01) continue;
+      for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+        const d0 = Math.hypot(base[u * 3] - base[v * 3], base[u * 3 + 1] - base[v * 3 + 1], base[u * 3 + 2] - base[v * 3 + 2]);
+        const d1 = Math.hypot(pos[u * 3] - pos[v * 3], pos[u * 3 + 1] - pos[v * 3 + 1], pos[u * 3 + 2] - pos[v * 3 + 2]);
+        if (d0 < 1e-5) continue;
+        const r = d1 / d0;
+        if (r > maxEdgeStretch) maxEdgeStretch = r;
+      }
+      if (baseN[a * 3 + 2] + baseN[b * 3 + 2] + baseN[c * 3 + 2] > 1.5) {
+        const a0 = (base[b * 3] - base[a * 3]) * (base[c * 3 + 1] - base[a * 3 + 1]) - (base[b * 3 + 1] - base[a * 3 + 1]) * (base[c * 3] - base[a * 3]);
+        const a1 = (pos[b * 3] - pos[a * 3]) * (pos[c * 3 + 1] - pos[a * 3 + 1]) - (pos[b * 3 + 1] - pos[a * 3 + 1]) * (pos[c * 3] - pos[a * 3]);
+        if (a0 * a1 < 0) flippedFrontTris++;
+      }
+    }
+    return { maxEdgeStretch, flippedFrontTris };
+  }
+
   it('isolates Cat legs/ears and preserves synthetic Person arm width without cross-limb bleed', () => {
     const person = [
       [42, 8], [50, 4], [58, 8], [60, 18], [56, 26], [62, 30], [88, 32], [90, 40], [64, 42],
@@ -339,11 +365,13 @@ describe('rigid-limb branch skinning', () => {
       const vArmTip = nearestCoarseVert(d.body, -0.78, 0.80);
       const vArmTop = nearestCoarseVert(d.body, -0.78, 0.86);
       const vArmBot = nearestCoarseVert(d.body, -0.78, 0.70);
-      const vLeftEarBase = nearestCoarseVert(d.body, -0.612, 0.953);
+      const vLeftShoulderRim = nearestCoarseVert(d.body, -0.612, 0.953);
+      const vLeftEarBase = nearestCoarseVert(d.body, -0.59, 1.04);
       const vLeftEarTip = nearestCoarseVert(d.body, -0.536, 1.215);
       const vLeftEye = nearestCoarseVert(d.body, -0.343, 0.984);
 
       assert.ok(pw[vArmTip] > 0.98, `${tc.label}: pulled arm tip weight ${pw[vArmTip]} must be ~1.0`);
+      assert.ok(pw[vLeftShoulderRim] < 0.12, `${tc.label}: pulled arm bled onto left shoulder rim (w=${pw[vLeftShoulderRim]})`);
       assert.ok(pw[vLeftEarBase] < 0.02, `${tc.label}: pulled arm bled onto left ear base (w=${pw[vLeftEarBase]})`);
       assert.equal(pw[vLeftEarTip], 0, `${tc.label}: pulled arm bled onto left ear tip (w=${pw[vLeftEarTip]})`);
       assert.equal(pw[vLeftEye], 0, `${tc.label}: pulled arm bled onto left eye (w=${pw[vLeftEye]})`);
@@ -363,6 +391,8 @@ describe('rigid-limb branch skinning', () => {
         assert.ok(Math.hypot(pos[vLeftEarBase * 3] - earBase0[0], pos[vLeftEarBase * 3 + 1] - earBase0[1]) < 1e-3, `${tc.label}: left ear base moved`);
         assert.ok(Math.hypot(pos[vLeftEarTip * 3] - earTip0[0], pos[vLeftEarTip * 3 + 1] - earTip0[1]) < 1e-3, `${tc.label}: left ear tip moved`);
         assert.ok(Math.hypot(pos[vLeftEye * 3] - eye0[0], pos[vLeftEye * 3 + 1] - eye0[1]) < 1e-3, `${tc.label}: left eye moved`);
+        const { flippedFrontTris } = measureTriDeform(d.body, pw);
+        assert.ok(flippedFrontTris <= 10, `${tc.label}: too many flipped front tris (${flippedFrontTris}) at ang=${ang}`);
 
         const skel = d.getSkeleton().find((s) => s.id === 'pull:0');
         assert.ok(skel, `${tc.label}: missing pull:0 skeleton entry`);
@@ -371,5 +401,76 @@ describe('rigid-limb branch skinning', () => {
       }
       d.dispose();
     }
+  });
+
+  it('rotates an arched pulled arm without mid-arm kink, frozen shoulder hump, or flipped triangles', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const armPath = [[-0.45, 0.72], [-0.62, 0.80], [-0.82, 0.88], [-0.95, 0.86]];
+    const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+    d.pull(armPath, true);
+    d.setBones(STARTER_CAT_BONES);
+
+    const p = d.pulls[0];
+    const pw = d.body.pullJointWeights[0];
+    const base = d.body.base;
+    const n0 = d.body.mesh.geometry.split.from;
+    const [rx, ry] = p.attach, [tx, ty] = p.path.at(-1);
+    const dx = tx - rx, dy = ty - ry, L = Math.hypot(dx, dy);
+    const ux = dx / L, uy = dy / L;
+    let midSum = 0, midCnt = 0;
+    for (let i = 0; i < n0; i++) {
+      const x = base[i * 3], y = base[i * 3 + 1];
+      const t = ((x - rx) * ux + (y - ry) * uy) / L;
+      const perp = Math.abs((x - rx) * -uy + (y - ry) * ux);
+      if (t >= 0.45 && t <= 0.55 && perp < 0.12) { midSum += pw[i]; midCnt++; }
+    }
+    assert.ok(midCnt > 0, 'expected mid-arm vertices');
+    const midAvgW = midSum / midCnt;
+    assert.ok(midAvgW > 0.80, `mid-arm average weight ${midAvgW.toFixed(3)} too low (would leave frozen shoulder hump)`);
+
+    const vArmTip = nearestCoarseVert(d.body, -0.95, 0.86);
+    const vArmTop = nearestCoarseVert(d.body, -0.95, 0.94);
+    const vArmBot = nearestCoarseVert(d.body, -0.95, 0.78);
+    const vLeftEarTip = nearestCoarseVert(d.body, -0.536, 1.215);
+    const vLeftEye = nearestCoarseVert(d.body, -0.343, 0.984);
+    const pos = d.body.mesh.geometry.attributes.position.array;
+    const dist2 = (a, b) => Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1]);
+
+    d.pose({ joints: {} });
+    const w0 = dist2(vArmTop, vArmBot);
+    const earTip0 = [pos[vLeftEarTip * 3], pos[vLeftEarTip * 3 + 1]];
+    const eye0 = [pos[vLeftEye * 3], pos[vLeftEye * 3 + 1]];
+
+    for (const ang of [0.85, -0.85]) {
+      d.pose({ joints: { 'pull:0': ang } });
+      const { maxEdgeStretch, flippedFrontTris } = measureTriDeform(d.body, pw);
+      assert.ok(flippedFrontTris <= 2, `arched pulled arm had ${flippedFrontTris} flipped front tris at ang=${ang}`);
+      assert.ok(maxEdgeStretch < 2.8, `arched pulled arm maxEdgeStretch ${maxEdgeStretch.toFixed(2)}x too high at ang=${ang}`);
+      const w1 = dist2(vArmTop, vArmBot);
+      assert.ok(Math.abs(w1 / w0 - 1) < 0.05, `arched pulled arm distal width drifted ${((w1 / w0 - 1) * 100).toFixed(2)}% at ang=${ang}`);
+      assert.ok(Math.hypot(pos[vLeftEarTip * 3] - earTip0[0], pos[vLeftEarTip * 3 + 1] - earTip0[1]) < 1e-3, 'left ear tip moved');
+      assert.ok(Math.hypot(pos[vLeftEye * 3] - eye0[0], pos[vLeftEye * 3 + 1] - eye0[1]) < 1e-3, 'left eye moved');
+      const skel = d.getSkeleton().find((s) => s.id === 'pull:0');
+      assert.ok(skel, 'missing pull:0 skeleton entry');
+      const skelGap = Math.hypot(pos[vArmTip * 3] - skel.tip[0], pos[vArmTip * 3 + 1] - skel.tip[1]);
+      assert.ok(skelGap < 0.03, `pull:0 skeleton tip gap ${skelGap.toFixed(4)} too large`);
+    }
+    d.dispose();
+  });
+
+  it('bends Starter Cat tail, leg-l, and leg-r cleanly with zero flipped front triangles', () => {
+    const catOps = sketchToActorOps([STARTER_CAT_SKETCH], { color: 'tomato', height: 1.4 });
+    const d = doodle([{ points: catOps[0].stroke, color: 0xdb3f28 }], { seed: 46, eyes: true });
+    d.setBones(STARTER_CAT_BONES);
+    for (let bi = 0; bi < d.bones.length; bi++) {
+      const b = d.bones[bi];
+      const bw = d.body.boneWeights[bi];
+      for (const ang of [0.85, -0.85]) {
+        d.pose({ joints: { [`bone:${b.id}`]: ang } });
+        const { flippedFrontTris } = measureTriDeform(d.body, bw);
+        assert.equal(flippedFrontTris, 0, `Starter Cat ${b.id} had ${flippedFrontTris} flipped front tris at ang=${ang}`);
+      }
+    }
+    d.dispose();
   });
 });

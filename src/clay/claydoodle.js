@@ -132,7 +132,7 @@ function fillExteriorDistance(d, mask, nx, ny, cell) {
 const SKIN_DX8 = [-1, 0, 1, -1, 1, -1, 0, 1];
 const SKIN_DY8 = [-1, -1, -1, 0, 0, 1, 1, 1];
 const SKIN_COST8 = [Math.SQRT2, 1, Math.SQRT2, 1, 1, Math.SQRT2, 1, Math.SQRT2];
-const SKIN_FAN = [-0.62, -0.42, -0.22, 0, 0.22, 0.42, 0.62];
+const SKIN_FAN = [-0.45, -0.22, 0, 0.22, 0.45];
 
 // Compact 2D silhouette occupancy + interior Euclidean Distance Transform grid for rigid-limb branch skinning.
 // Built once per body sculpt and cached on body._skinGrid.
@@ -201,10 +201,11 @@ function buildBodySkinGrid(body, hasPulls = false) {
   return { nx, ny, gx0, gy0, cell, occ, dt, rCore, total };
 }
 
-// Compute rigid-limb branch weights for all custom bones via medial-path neck-cut + multi-seed flood fill:
-// every vertex inside the limb branch (across its full thickness & outer curve) gets w = 1.0 past a smooth
-// shoulder/hip flex zone, while the torso, face, and other limbs stay strictly at w = 0.0.
-function computeRigidBoneWeights(body, bones, hasPulls = false) {
+// Compute rigid-limb branch weights via pivot-centered V-barrier + harmonic Laplace collar solve:
+// the V-cut A--R--B always passes directly through pivot R so the entire upper arm, shoulder cap,
+// forearm, and hand stay on the limb side (w = 1.0 past hFwd), while a smooth harmonic collar blends
+// across the joint socket into the stationary torso (w = 0.0) without mid-arm kinks or fold-overs.
+function computeRigidBoneWeights(body, bones, hasPulls = false, eyes = [], otherTips = []) {
   const grid = body._skinGrid ??= buildBodySkinGrid(body, hasPulls);
   const { nx, ny, gx0, gy0, cell, occ, dt, rCore, total } = grid;
   const base = body.base, n = base.length / 3;
@@ -269,43 +270,41 @@ function computeRigidBoneWeights(body, bones, hasPulls = false) {
     return { x: wx + dx * maxS, y: wy + dy * maxS, dist: maxS };
   };
 
-  const measureWaist = (wx, wy, tx, ty) => {
-    const nx0 = -ty, ny0 = tx;
-    let bestA = null, bestB = null;
+  const castSide = (wx, wy, tx, ty, sgn) => {
+    const nx0 = -ty * sgn, ny0 = tx * sgn;
+    let best = null;
     for (let ai = 0; ai < SKIN_FAN.length; ai++) {
       const ang = SKIN_FAN[ai], c = cos(ang), s = sin(ang);
-      const ax = nx0 * c - ny0 * s, ay = nx0 * s + ny0 * c;
-      const hA = castRayExit(wx, wy, ax, ay);
-      if (!bestA || hA.dist < bestA.dist) bestA = hA;
-      const hB = castRayExit(wx, wy, -ax, -ay);
-      if (!bestB || hB.dist < bestB.dist) bestB = hB;
+      const h = castRayExit(wx, wy, nx0 * c - ny0 * s, nx0 * s + ny0 * c);
+      if (!best || h.dist < best.dist) best = h;
     }
-    return { A: bestA, B: bestB, width: bestA.dist + bestB.dist };
+    return best;
   };
 
   const dist = new Float32Array(total), visited = new Uint8Array(total), parent = new Int32Array(total);
   const barrier = new Uint8Array(total), owner = new Int8Array(total), bfsQ = new Int32Array(total);
-  const wGrid = new Float32Array(total), wTmp = new Float32Array(total);
+  const dPos = new Float32Array(total), dNeg = new Float32Array(total);
+  const pinned = new Uint8Array(total), wGrid = new Float32Array(total), wTmp = new Float32Array(total);
 
   const drawBarrierSeg = (ax, ay, bx, by, tipX, tipY) => {
     const d = hypot(bx - ax, by - ay), steps = max(2, Math.ceil(d / (cell * 0.35)));
-    const tipGuard2 = (cell * 1.5) ** 2;
+    const tipGuard2 = (cell * 1.4) ** 2;
+    let pix = -1, piy = -1;
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
       const ix = Math.round((ax + (bx - ax) * t - gx0) * invCell);
       const iy = Math.round((ay + (by - ay) * t - gy0) * invCell);
-      for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
-        if (abs(ox) + abs(oy) > 1) continue;
-        const cx = ix + ox, cy = iy + oy;
-        if (cx < 0 || cx >= nx || cy < 0 || cy >= ny) continue;
-        const ex = gx0 + cx * cell - tipX, ey = gy0 + cy * cell - tipY;
-        if (ex * ex + ey * ey < tipGuard2) continue;
-        barrier[cy * nx + cx] = 1;
-      }
+      if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) continue;
+      const ex = gx0 + ix * cell - tipX, ey = gy0 + iy * cell - tipY;
+      if (ex * ex + ey * ey < tipGuard2) continue;
+      barrier[iy * nx + ix] = 1;
+      if (pix >= 0 && pix !== ix && piy !== iy && pix < nx) barrier[iy * nx + pix] = 1;
+      pix = ix; piy = iy;
     }
   };
 
   const allTipCells = bones.map((b) => toCell(b.tip[0], b.tip[1]));
+  const extraTipCells = otherTips.map((t) => toCell(t[0], t[1]));
 
   return bones.map((b, bi) => {
     const [rx, ry] = b.root, [tx, ty] = b.tip, L = hypot(tx - rx, ty - ry);
@@ -352,42 +351,49 @@ function computeRigidBoneWeights(body, bones, hasPulls = false) {
     }
     const totalArc = max(arc[pLen - 1], L);
 
-    // 2. Find tightest shoulder/hip cross-section near root (advancing only when root sits deep in a wider torso).
     const tangentAt = (i) => {
       const i0 = max(0, i - 2), i1 = min(pLen - 1, i + 2);
       const dx = px[i1] - px[i0], dy = py[i1] - py[i0], l = hypot(dx, dy) || 1;
       return [dx / l, dy / l];
     };
-    const [u0x, u0y] = tangentAt(0);
-    const w0 = measureWaist(px[0], py[0], u0x, u0y);
-    let avgLimbW = 0, avgLimbN = 0;
+    let sumR = 0, cntR = 0;
     for (let i = 0; i < pLen; i++) {
-      if (arc[i] >= 0.35 * totalArc && arc[i] <= 0.85 * totalArc) { avgLimbW += dt[path[i]] * 2; avgLimbN++; }
+      if (arc[i] >= 0.35 * totalArc && arc[i] <= 0.80 * totalArc) { sumR += dt[path[i]]; cntR++; }
     }
-    avgLimbW = avgLimbN ? avgLimbW / avgLimbN : w0.width;
+    const rLimb = max(cell * 1.8, cntR ? sumR / cntR : dt[path[pLen >> 1]]);
 
-    let bestWaist = { i: 0, ux: u0x, uy: u0y, ...w0 };
-    const maxAdvanceArc = 0.38 * totalArc, cands = [];
-    for (let i = 0; i < pLen && arc[i] <= maxAdvanceArc; i++) {
-      const [ux, uy] = tangentAt(i);
-      const m = measureWaist(px[i], py[i], ux, uy);
-      const c = { i, ux, uy, ...m };
-      cands.push(c);
-      if (m.width < bestWaist.width) bestWaist = c;
-    }
-    let chosen = cands[0] || bestWaist;
-    if (bestWaist.width < w0.width * 0.78 && w0.width > avgLimbW * 1.45) {
-      const thresh = bestWaist.width * 1.12;
-      chosen = cands.find((c) => c.width <= thresh) || bestWaist;
-    }
+    // 2. Independently find first-exit anatomical creases A (left) and B (right) closest to pivot R.
+    const maxSearchArc = 0.45 * totalArc;
+    const pickCrease = (sgn) => {
+      const samples = [];
+      for (let i = 0; i < pLen && arc[i] <= maxSearchArc; i++) {
+        const [ux, uy] = tangentAt(i);
+        const hit = castSide(px[i], py[i], ux, uy, sgn);
+        samples.push({ i, hit, dFromR: hypot(hit.x - rx, hit.y - ry), wallDist: hit.dist });
+      }
+      if (!samples.length) {
+        const [ux, uy] = tangentAt(0);
+        return castSide(rx, ry, ux, uy, sgn);
+      }
+      let minWall = Infinity;
+      for (let si = 0; si < samples.length; si++) if (samples[si].wallDist < minWall) minWall = samples[si].wallDist;
+      const wallThresh = max(rLimb * 1.45, minWall * 1.22);
+      let best = samples.find((s) => s.wallDist <= wallThresh) || samples[0];
+      for (let si = 0; si < samples.length; si++) {
+        const s = samples[si];
+        if (s.wallDist <= wallThresh * 1.25 && s.dFromR < best.dFromR) best = s;
+      }
+      return best.hit;
+    };
+    const A = pickCrease(1), B = pickCrease(-1);
+    const [u0x, u0y] = tangentAt(0);
 
-    // 3. Draw watertight local neck barrier A -- W -- B across the limb base.
+    // 3. Draw thin watertight V-barrier A -- R -- B passing directly through pivot R.
     barrier.fill(0);
-    const wx = px[chosen.i], wy = py[chosen.i];
-    drawBarrierSeg(chosen.A.x, chosen.A.y, wx, wy, tipX, tipY);
-    drawBarrierSeg(wx, wy, chosen.B.x, chosen.B.y, tipX, tipY);
+    drawBarrierSeg(A.x, A.y, rx, ry, tipX, tipY);
+    drawBarrierSeg(rx, ry, B.x, B.y, tipX, tipY);
 
-    // 4. Fast O(N) multi-seed BFS flood fill: this limb tip (1) vs torso-side behind W + other bones' tips (0).
+    // 4. Multi-seed BFS flood fill: tip (1) vs torso behind R + all other bone/pull tips (0).
     owner.fill(-1);
     let qh = 0, qt = 0;
     owner[tipIdx] = 1; bfsQ[qt++] = tipIdx;
@@ -397,17 +403,15 @@ function computeRigidBoneWeights(body, bones, hasPulls = false) {
         owner[idx] = 0; bfsQ[qt++] = idx; torsoSeedCount++;
       }
     };
-    addTorsoSeed(rootIdx);
-    // Find nearest occupied non-barrier cell strictly on the torso side behind W.
-    const wix = Math.round((wx - gx0) * invCell), wiy = Math.round((wy - gy0) * invCell);
+    const rix = Math.round((rx - gx0) * invCell), riy = Math.round((ry - gy0) * invCell);
     let backBest = -1, backBd = Infinity;
     for (let r = 1; r <= 8 && backBest < 0; r++) {
       for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-        const ax = wix + dx, ay = wiy + dy;
+        const ax = rix + dx, ay = riy + dy;
         if (ax < 1 || ax >= nx - 1 || ay < 1 || ay >= ny - 1) continue;
         const idx = ay * nx + ax;
         if (!occ[idx] || barrier[idx] || idx === tipIdx) continue;
-        const proj = (gx0 + ax * cell - wx) * chosen.ux + (gy0 + ay * cell - wy) * chosen.uy;
+        const proj = (gx0 + ax * cell - rx) * u0x + (gy0 + ay * cell - ry) * u0y;
         if (proj >= -cell * 0.4) continue;
         const dd = dx * dx + dy * dy;
         if (dd < backBd) { backBd = dd; backBest = idx; }
@@ -416,6 +420,9 @@ function computeRigidBoneWeights(body, bones, hasPulls = false) {
     addTorsoSeed(backBest);
     for (let oj = 0; oj < allTipCells.length; oj++) {
       if (oj !== bi) addTorsoSeed(allTipCells[oj]);
+    }
+    for (let ej = 0; ej < extraTipCells.length; ej++) {
+      addTorsoSeed(extraTipCells[ej]);
     }
     if (torsoSeedCount === 0) {
       let farIdx = -1, farD2 = -1;
@@ -438,64 +445,90 @@ function computeRigidBoneWeights(body, bones, hasPulls = false) {
       }
     }
 
-    // 5. Geodesic distance from the neck cut into the owned limb branch for a smooth plasticine flex zone.
-    dist.fill(INF); visited.fill(0); hSize = 0;
-    const blendDist = clamp(0.18 * totalArc, cell * 2.2, 0.095);
-    for (let i = 0; i < total; i++) {
-      if (!occ[i] || owner[i] === 1) continue;
-      const ix = i % nx, iy = (i / nx) | 0;
-      for (let k = 0; k < 8; k++) {
-        const ax = ix + SKIN_DX8[k], ay = iy + SKIN_DY8[k];
-        if (ax >= 0 && ax < nx && ay >= 0 && ay < ny && owner[ay * nx + ax] === 1) {
-          dist[i] = 0; hPush(0, i); break;
-        }
+    // 5. Socket-bounded signed geodesic collar distances from barrier A -- R -- B.
+    const hFwd = clamp(rLimb * 0.78, cell * 2.1, min(0.13, totalArc * 0.34));
+    const hBack = clamp(rLimb * 0.72, cell * 2.0, min(0.12, totalArc * 0.32));
+    const rSocket = max(hypot(A.x - rx, A.y - ry), hypot(B.x - rx, B.y - ry), rLimb) + cell * 0.2;
+    const runGeo = (targetOwner, limit, outDist, maxRadFromR = Infinity) => {
+      outDist.fill(INF); visited.fill(0); hSize = 0;
+      for (let i = 0; i < total; i++) {
+        if (!occ[i] || !barrier[i]) continue;
+        outDist[i] = 0; hPush(0, i);
       }
-    }
-    while (hSize > 0) {
-      const u = hPop();
-      if (visited[u]) continue;
-      visited[u] = 1;
-      const du = dist[u];
-      if (du >= blendDist) break;
-      const ux = u % nx, uy = (u / nx) | 0;
-      for (let k = 0; k < 8; k++) {
-        const dx = SKIN_DX8[k], dy = SKIN_DY8[k], vx = ux + dx, vy = uy + dy;
-        if (vx < 0 || vx >= nx || vy < 0 || vy >= ny) continue;
-        const v = vy * nx + vx;
-        if (owner[v] !== 1 || visited[v]) continue;
-        const nd = du + SKIN_COST8[k] * cell;
-        if (nd < dist[v] && nd < blendDist) { dist[v] = nd; hPush(nd, v); }
-      }
-    }
-
-    // 6. Smooth 2D branch weight field (0 torso, smoothstep flex band, 1.0 rigid across full limb & rim).
-    wGrid.fill(0);
-    for (let i = 0; i < total; i++) {
-      if (owner[i] !== 1) continue;
-      const d = dist[i];
-      if (d >= blendDist) wGrid[i] = 1;
-      else { const t = d / blendDist; wGrid[i] = t * t * (3 - 2 * t); }
-    }
-    for (let pass = 0; pass < 2; pass++) {
-      wTmp.set(wGrid);
-      for (let j = 1; j < ny - 1; j++) {
-        const row = j * nx;
-        for (let i = 1; i < nx - 1; i++) {
-          const q = row + i;
-          if (!occ[q]) continue;
-          const self = wGrid[q];
-          let sum = self * 2, wt = 2, hasDiff = false;
-          for (let k = 0; k < 8; k++) {
-            const ni = (j + SKIN_DY8[k]) * nx + (i + SKIN_DX8[k]);
-            if (!occ[ni]) continue;
-            const nv = wGrid[ni];
-            if (abs(nv - self) > 1e-4) hasDiff = true;
-            sum += nv; wt += 1;
+      const r2Max = maxRadFromR * maxRadFromR;
+      while (hSize > 0) {
+        const u = hPop();
+        if (visited[u]) continue;
+        visited[u] = 1;
+        const du = outDist[u];
+        if (du >= limit) break;
+        const ux = u % nx, uy = (u / nx) | 0;
+        for (let k = 0; k < 8; k++) {
+          const dx = SKIN_DX8[k], dy = SKIN_DY8[k], vx = ux + dx, vy = uy + dy;
+          if (vx < 0 || vx >= nx || vy < 0 || vy >= ny) continue;
+          const v = vy * nx + vx;
+          if (!occ[v] || visited[v] || owner[v] !== targetOwner) continue;
+          if (dx !== 0 && dy !== 0 && !occ[uy * nx + vx] && !occ[vy * nx + ux]) continue;
+          if (r2Max < 1e18) {
+            const ex = gx0 + vx * cell - rx, ey = gy0 + vy * cell - ry;
+            if (ex * ex + ey * ey > r2Max) continue;
           }
-          if (hasDiff) wTmp[q] = sum / wt;
+          const nd = du + SKIN_COST8[k] * cell;
+          if (nd < outDist[v] && nd < limit) { outDist[v] = nd; hPush(nd, v); }
         }
       }
-      wGrid.set(wTmp);
+    };
+    runGeo(1, hFwd, dPos);
+    runGeo(0, hBack, dNeg, rSocket);
+
+    // 6. Harmonic Laplace collar solve (∇²w = 0, Neumann on outline) over unpinned socket cells.
+    pinned.fill(0); wGrid.fill(0);
+    const invSpan = 1 / (hBack + hFwd);
+    const freeCells = [];
+    for (let i = 0; i < total; i++) {
+      if (!occ[i]) continue;
+      if (owner[i] === 1 && dPos[i] >= hFwd) {
+        wGrid[i] = 1; pinned[i] = 1;
+      } else if (owner[i] === 0 && dNeg[i] >= hBack) {
+        wGrid[i] = 0; pinned[i] = 1;
+      } else {
+        const sd = barrier[i] ? 0 : (owner[i] === 1 ? dPos[i] : -dNeg[i]);
+        wGrid[i] = clamp((sd + hBack) * invSpan, 0, 1);
+        freeCells.push(i);
+      }
+    }
+    for (let ei = 0; ei < eyes.length; ei++) {
+      const e = eyes[ei];
+      if (!e?.p) continue;
+      const ex = e.p[0], ey = e.p[1], er = e.r;
+      if (hypot(rx - ex, ry - ey) < er * 1.55) continue;
+      const pinR2 = (er * 1.05) ** 2;
+      for (let k = 0; k < freeCells.length; k++) {
+        const q = freeCells[k];
+        if (owner[q] === 1) continue;
+        const dx = gx0 + (q % nx) * cell - ex, dy = gy0 + ((q / nx) | 0) * cell - ey;
+        if (dx * dx + dy * dy <= pinR2) { wGrid[q] = 0; pinned[q] = 1; }
+      }
+    }
+    for (let oj = 0; oj < allTipCells.length; oj++) {
+      if (oj !== bi) { wGrid[allTipCells[oj]] = 0; pinned[allTipCells[oj]] = 1; }
+    }
+    for (let ej = 0; ej < extraTipCells.length; ej++) {
+      const ec = extraTipCells[ej];
+      if (ec !== tipIdx) { wGrid[ec] = 0; pinned[ec] = 1; }
+    }
+    const omega = 1.65;
+    for (let iter = 0; iter < 32; iter++) {
+      for (let k = 0; k < freeCells.length; k++) {
+        const q = freeCells[k];
+        if (pinned[q]) continue;
+        let sum = 0, cnt = 0;
+        if (occ[q - 1]) { sum += wGrid[q - 1]; cnt++; }
+        if (occ[q + 1]) { sum += wGrid[q + 1]; cnt++; }
+        if (occ[q - nx]) { sum += wGrid[q - nx]; cnt++; }
+        if (occ[q + nx]) { sum += wGrid[q + nx]; cnt++; }
+        if (cnt) wGrid[q] = clamp(wGrid[q] + omega * (sum / cnt - wGrid[q]), 0, 1);
+      }
     }
     // Extrapolate 1 cell beyond occ so rim vertices sample cleanly without edge drop-off.
     wTmp.set(wGrid);
@@ -1016,7 +1049,13 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
   const computeBoneWeights = () => {
     if (!body) return;
     if (!d.bones.length) { body.boneWeights = null; return; }
-    body.boneWeights = computeRigidBoneWeights(body, d.bones, d.pulls.length > 0);
+    body.boneWeights = computeRigidBoneWeights(
+      body,
+      d.bones,
+      d.pulls.length > 0,
+      d.head ? [] : d.eyes,
+      d.pulls.map((p) => p.path.at(-1))
+    );
   };
 
   d.setBones = (bones = []) => {
@@ -1041,6 +1080,16 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     }
     d.bones = next;
     computeBoneWeights();
+    if (body && d.pulls.length) {
+      const pullDefs = d.pulls.map((p, k) => ({ id: 'pull-' + k, root: p.attach, tip: p.path.at(-1), radius: p.r * 1.4 }));
+      body.pullJointWeights = computeRigidBoneWeights(
+        body,
+        pullDefs,
+        true,
+        d.head ? [] : d.eyes,
+        d.bones.map((b) => b.tip)
+      );
+    }
     if (body && d.stuck.length) {
       for (const s of d.stuck) for (const l of s.lumps) {
         if (l.host === body && l.near < 0 && d.bones.length) l.near = nearestPoint(s.at[0], s.at[1]);
@@ -1063,16 +1112,26 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
         const [ax, ay] = p.path[out], [bx, by] = p.path[firstOut];
         if (body.surface(ax, ay) > 0 && !(body.surface(bx, by) > 0)) {
           let lo = 0, hi = 1;
-          for (let s = 0; s < 8; s++) {
+          for (let s = 0; s < 10; s++) {
             const mid = (lo + hi) * 0.5;
             if (body.surface(ax + (bx - ax) * mid, ay + (by - ay) * mid) > 0) lo = mid;
             else hi = mid;
           }
-          const segLen = hypot(bx - ax, by - ay) || 1e-6;
-          // Place shoulder pivot ~0.75 limb-radii inside the body outline crossing so fast 2-point pulls
-          // seat cleanly at the anatomical shoulder instead of deep inside the chest or too far out.
-          const t = max(0, lo - min(lo, (p.r * 0.75) / segLen));
-          a = [ax + (bx - ax) * t, ay + (by - ay) * t];
+          // Walk back along p.path from the exact body outline crossing by a consistent 0.25 * p.r
+          // (independent of drag point spacing) so shoulder pivots sit cleanly at the anatomical socket.
+          let rem = p.r * 0.25;
+          let prev = [ax + (bx - ax) * lo, ay + (by - ay) * lo];
+          a = [...p.path[0]];
+          for (let i = firstOut - 1; i >= 0; i--) {
+            const q = p.path[i], segLen = hypot(prev[0] - q[0], prev[1] - q[1]);
+            if (segLen >= rem) {
+              const f = rem / (segLen || 1);
+              a = [prev[0] + (q[0] - prev[0]) * f, prev[1] + (q[1] - prev[1]) * f];
+              break;
+            }
+            rem -= segLen;
+            prev = q;
+          }
           line = [a, ...p.path.slice(firstOut)];
         }
       }
@@ -1097,7 +1156,13 @@ export function doodle(strokes = [], { seed = 1, line = 0.055, eyes = true, gpu 
     });
     // Connected-branch rigid weights for direct pose.joints['pull:k'] manipulation (cannot jump across air to ears/head).
     const pullDefs = d.pulls.map((p, k) => ({ id: 'pull-' + k, root: p.attach, tip: p.path.at(-1), radius: p.r * 1.4 }));
-    body.pullJointWeights = computeRigidBoneWeights(body, pullDefs, true);
+    body.pullJointWeights = computeRigidBoneWeights(
+      body,
+      pullDefs,
+      true,
+      d.head ? [] : d.eyes,
+      d.bones.map((b) => b.tip)
+    );
   };
 
   // A finger never takes the smile off a face: marks fade out where the mouth is.
