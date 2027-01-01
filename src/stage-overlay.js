@@ -224,9 +224,23 @@ function drawHandle(ctx, kind, x, y, isActive, isHover) {
   const r = style.radius * scale;
 
   ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
-  ctx.shadowBlur = isActive ? 8 : 5;
-  ctx.shadowOffsetY = 2;
+  // Lightweight flat offset shadow avoids expensive per-handle WebKit shadowBlur passes at 2x DPR
+  ctx.fillStyle = isActive ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.16)';
+  const shY = y + (isActive ? 2.5 : 2);
+  if (kind === 'turn') {
+    const dr = r * 1.15 + 1;
+    ctx.beginPath();
+    ctx.moveTo(x, shY - dr);
+    ctx.lineTo(x + dr, shY);
+    ctx.lineTo(x, shY + dr);
+    ctx.lineTo(x - dr, shY);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(x, shY, r + 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.fillStyle = style.color;
   ctx.strokeStyle = '#ffffff';
@@ -247,8 +261,6 @@ function drawHandle(ctx, kind, x, y, isActive, isHover) {
     ctx.fill();
     ctx.stroke();
   }
-
-  ctx.shadowColor = 'transparent';
 
   // Crisp inner glyph for kid-friendly readability
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
@@ -396,7 +408,8 @@ export class StageOverlay {
     selectedCaptionId = null,
     tool = 'pose',
     playing = false,
-    statusPill = null
+    statusPill = null,
+    interactive = false
   } = {}) {
     if (!this.ctx || !this.canvas) return;
     const ctx = this.ctx;
@@ -404,7 +417,7 @@ export class StageOverlay {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
 
-    if (Array.isArray(pendingStrokes)) {
+    if (Array.isArray(pendingStrokes) && pendingStrokes.length > 0) {
       for (const stroke of pendingStrokes) {
         drawStrokePreview(ctx, stroke, false);
       }
@@ -425,7 +438,8 @@ export class StageOverlay {
     if (Array.isArray(captions) && captions.length > 0) {
       drawCaptionsOnCanvas(ctx, captions, this.cssWidth, this.cssHeight, {
         selectedId: selectedCaptionId,
-        showSelection: tool === 'text' && !playing
+        showSelection: tool === 'text' && !playing,
+        interactive
       });
     }
 

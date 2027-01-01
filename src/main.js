@@ -170,6 +170,10 @@ const state = {
   hoverHandle: null,
   behindCursor: null,
   statusPill: null,
+  overlayRect: null,
+  overlayMoveRafId: null,
+  pendingDragMove: null,
+  pendingHoverMove: null,
 
   // Thumbnails
   thumbCache: new Map(),
@@ -602,6 +606,7 @@ function computeEffectiveZoom() {
 
 function resizeStageViewport() {
   if (!dom['stage-viewport'] || !engine || !overlay) return;
+  state.overlayRect = null;
   const stageW = state.project.stage.width || 960;
   const stageH = state.project.stage.height || 540;
   const zoom = computeEffectiveZoom();
@@ -644,10 +649,12 @@ function stepZoom(dir) {
 
 function currentBounds() {
   if (!engine || !state.selectedActorId) return null;
-  return engine.projectActorBounds(state.selectedActorId);
+  return engine.projectActorBounds(state.selectedActorId, state.overlayRect);
 }
 
-function renderOverlay() {
+const EMPTY_ARRAY = Object.freeze([]);
+
+function renderOverlay({ interactive = false } = {}) {
   if (!overlay) return;
   const frame = currentFrame();
   const actor = selectedActor();
@@ -663,11 +670,13 @@ function renderOverlay() {
     };
   }
 
-  const pendingCssStrokes = state.pendingStrokes.map((s) => ({
-    points: s.points.map(([wx, wy]) => engine.worldToCanvasCss(wx, wy, 0)),
-    color: s.color,
-    width: Math.max(3, (s.width ?? 1) * 7)
-  }));
+  const pendingCssStrokes = state.pendingStrokes.length > 0
+    ? state.pendingStrokes.map((s) => ({
+        points: s.points.map(([wx, wy]) => engine.worldToCanvasCss(wx, wy, 0)),
+        color: s.color,
+        width: Math.max(3, (s.width ?? 1) * 7)
+      }))
+    : EMPTY_ARRAY;
 
   let livePull = null;
   if (state.drag?.kind === 'pull' && state.drag.cssPoints.length > 0) {
@@ -687,14 +696,26 @@ function renderOverlay() {
       }
     : null;
 
-  const motionPath =
+  const isDraggingPose = state.drag?.kind === 'body' || state.drag?.kind === 'handle';
+  const isDraggingMove =
+    state.drag?.kind === 'body' ||
+    (state.drag?.kind === 'handle' && state.drag.handle === 'move');
+
+  let motionPath = null;
+  if (
     state.tool === 'pose' &&
     !state.playing &&
     state.selectedActorId &&
-    state.project.frames.length > 1 &&
-    typeof engine?.getMotionPathPoints === 'function'
-      ? engine.getMotionPathPoints(state.project, state.selectedActorId, state.currentFrameIndex, 4)
-      : null;
+    state.project.frames.length > 1
+  ) {
+    if (isDraggingMove || (interactive && isDraggingPose && !state.drag?.cachedMotionPath)) {
+      motionPath = null;
+    } else if (isDraggingPose && state.drag?.cachedMotionPath) {
+      motionPath = state.drag.cachedMotionPath;
+    } else if (typeof engine?.getMotionPathPoints === 'function') {
+      motionPath = engine.getMotionPathPoints(state.project, state.selectedActorId, state.currentFrameIndex, 4);
+    }
+  }
 
   overlay.render({
     bounds,
@@ -710,19 +731,26 @@ function renderOverlay() {
     statusPill: state.statusPill,
     motionPath,
     captions: Array.isArray(frame.captions) ? frame.captions : [],
-    selectedCaptionId: state.selectedCaptionId
+    selectedCaptionId: state.selectedCaptionId,
+    interactive
   });
 }
 
-function renderCurrentFrame({ boilFrame = state.currentFrameIndex, nextIndex = state.currentFrameIndex, tweenT = 0 } = {}) {
+function renderCurrentFrame({
+  boilFrame = state.currentFrameIndex,
+  nextIndex = state.currentFrameIndex,
+  tweenT = 0,
+  interactive = false
+} = {}) {
   if (!engine) return;
   engine.applyFrame(state.project, state.currentFrameIndex, {
     nextIndex,
     tweenT,
     boilFrame,
-    showOnion: !state.playing && Boolean(state.project.stage.onion?.enabled)
+    showOnion: !state.playing && Boolean(state.project.stage.onion?.enabled),
+    interactive
   });
-  renderOverlay();
+  renderOverlay({ interactive });
 }
 
 // ============================================================================
@@ -830,6 +858,7 @@ function setTool(nextTool) {
 
   state.tool = nextTool;
   if (nextTool !== 'behind') state.lastForegroundTool = nextTool;
+  cancelPendingOverlayMove();
   state.hoverHandle = null;
   state.statusPill = null;
   state.behindCursor = null;
@@ -1029,9 +1058,62 @@ function finishPendingClay() {
 // Pointer Interaction on #stage-overlay
 // ============================================================================
 
-function getOverlayCssPoint(event) {
-  const rect = dom['stage-overlay'].getBoundingClientRect();
+function getOverlayRect(forceRefresh = false) {
+  if (forceRefresh || !state.overlayRect) {
+    const el = dom['stage-overlay'];
+    if (!el) {
+      return {
+        left: 0,
+        top: 0,
+        width: state.displayWidth || 1,
+        height: state.displayHeight || 1
+      };
+    }
+    state.overlayRect = el.getBoundingClientRect();
+  }
+  return state.overlayRect;
+}
+
+function getOverlayCssPoint(event, forceRefresh = false) {
+  const rect = getOverlayRect(forceRefresh);
   return [event.clientX - rect.left, event.clientY - rect.top];
+}
+
+function cancelPendingOverlayMove() {
+  if (state.overlayMoveRafId !== null) {
+    cancelAnimationFrame(state.overlayMoveRafId);
+    state.overlayMoveRafId = null;
+  }
+  state.pendingDragMove = null;
+  state.pendingHoverMove = null;
+}
+
+function scheduleOverlayMoveFlush() {
+  if (state.overlayMoveRafId !== null) return;
+  state.overlayMoveRafId = requestAnimationFrame(() => {
+    state.overlayMoveRafId = null;
+    flushPendingOverlayMove();
+  });
+}
+
+function flushPendingOverlayMove() {
+  if (!engine || !overlay) {
+    state.pendingDragMove = null;
+    state.pendingHoverMove = null;
+    return;
+  }
+  if (state.pendingDragMove) {
+    const sample = state.pendingDragMove;
+    state.pendingDragMove = null;
+    state.pendingHoverMove = null;
+    applyOverlayDragMove(sample);
+    return;
+  }
+  if (state.pendingHoverMove) {
+    const sample = state.pendingHoverMove;
+    state.pendingHoverMove = null;
+    applyOverlayHoverMove(sample);
+  }
 }
 
 function getHitLocalNormal(_actorId, hitNormal) {
@@ -1044,9 +1126,12 @@ function getHitLocalNormal(_actorId, hitNormal) {
 function onOverlayPointerDown(e) {
   if (e.button !== 0 || !engine || !overlay) return;
   if (state.playing) stopPlayback();
+  cancelPendingOverlayMove();
   closeAllMenus();
-  dom['stage-overlay'].setPointerCapture?.(e.pointerId);
-  const [sx, sy] = getOverlayCssPoint(e);
+  try {
+    dom['stage-overlay'].setPointerCapture?.(e.pointerId);
+  } catch {}
+  const [sx, sy] = getOverlayCssPoint(e, true);
 
   if (state.tool === 'pose') {
     const bounds = currentBounds();
@@ -1057,6 +1142,12 @@ function onOverlayPointerDown(e) {
         pushUndoSnapshot();
         const frame = currentFrame();
         const pose = clonePose(ensurePose(frame, actor.id));
+        const cachedMotionPath =
+          handle !== 'move' &&
+          state.project.frames.length > 1 &&
+          typeof engine?.getMotionPathPoints === 'function'
+            ? engine.getMotionPathPoints(state.project, actor.id, state.currentFrameIndex, 4)
+            : null;
         state.drag = {
           kind: 'handle',
           pointerId: e.pointerId,
@@ -1064,16 +1155,17 @@ function onOverlayPointerDown(e) {
           actorId: actor.id,
           startSx: sx,
           startSy: sy,
-          startWorld: engine.clientToStagePlane(e.clientX, e.clientY, pose.z),
+          startWorld: engine.clientToStagePlane(e.clientX, e.clientY, pose.z, state.overlayRect),
           startPose: pose,
+          cachedMotionPath,
           mutated: false
         };
-        renderOverlay();
+        renderOverlay({ interactive: true });
         return;
       }
     }
 
-    const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+    const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
     if (hit) {
       selectActor(hit.actorId);
       const frame = currentFrame();
@@ -1084,7 +1176,7 @@ function onOverlayPointerDown(e) {
         actorId: hit.actorId,
         startSx: sx,
         startSy: sy,
-        startWorld: engine.clientToStagePlane(e.clientX, e.clientY, pose.z),
+        startWorld: engine.clientToStagePlane(e.clientX, e.clientY, pose.z, state.overlayRect),
         startPose: pose,
         undoPushed: false,
         mutated: false
@@ -1103,7 +1195,7 @@ function onOverlayPointerDown(e) {
       if (state.drawOnSelected && sel) {
         attachActorId = sel.id;
       } else {
-        const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+        const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
         if (hit) {
           attachActorId = hit.actorId;
           selectActor(hit.actorId);
@@ -1113,7 +1205,7 @@ function onOverlayPointerDown(e) {
     const zPlane = attachActorId
       ? (currentFrame().poses[attachActorId]?.z ?? 0)
       : 0;
-    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, zPlane);
+    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, zPlane, state.overlayRect);
     const localPts = attachActorId
       ? [engine.worldToActorLocal(attachActorId, wx, wy)]
       : null;
@@ -1132,7 +1224,7 @@ function onOverlayPointerDown(e) {
   }
 
   if (state.tool === 'pull') {
-    const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+    const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
     const targetActorId = hit?.actorId || state.selectedActorId;
     if (!targetActorId) {
       toast('Select or click a puppet first to pull a limb.');
@@ -1141,7 +1233,7 @@ function onOverlayPointerDown(e) {
     selectActor(targetActorId);
     const frame = currentFrame();
     const zPlane = frame.poses[targetActorId]?.z ?? 0;
-    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, zPlane);
+    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, zPlane, state.overlayRect);
     const startLocal = hit?.localPoint
       ? [hit.localPoint[0], hit.localPoint[1]]
       : engine.worldToActorLocal(targetActorId, wx, wy);
@@ -1162,7 +1254,7 @@ function onOverlayPointerDown(e) {
   }
 
   if (state.tool === 'dent') {
-    const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+    const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
     if (!hit) {
       toast('Drag directly across a puppet to press a dent.');
       return;
@@ -1183,7 +1275,7 @@ function onOverlayPointerDown(e) {
   }
 
   if (state.tool === 'stickers') {
-    const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+    const hit = engine.pickActorAtClient(e.clientX, e.clientY, state.overlayRect);
     if (!hit) {
       toast('Click on a puppet to press a sticker onto it.');
       return;
@@ -1238,7 +1330,7 @@ function onOverlayPointerDown(e) {
   if (state.tool === 'behind') {
     pushUndoSnapshot();
     const frame = currentFrame();
-    const [px, py] = engine.clientToBehindPixel(e.clientX, e.clientY);
+    const [px, py] = engine.clientToBehindPixel(e.clientX, e.clientY, state.overlayRect);
     const stroke = {
       tool: state.behindTool,
       color: state.behindColor,
@@ -1253,34 +1345,38 @@ function onOverlayPointerDown(e) {
       stroke
     };
     state.behindCursor = { x: sx, y: sy };
-    renderCurrentFrame();
+    renderCurrentFrame({ interactive: true });
   }
 }
 
-function onOverlayPointerMove(e) {
-  if (!engine || !overlay) return;
-  const [sx, sy] = getOverlayCssPoint(e);
+function applyOverlayHoverMove(sample) {
+  if (state.drag || !engine || !overlay) return;
+  const [sx, sy] = getOverlayCssPoint(sample, false);
+
+  if (state.tool === 'behind') {
+    state.behindCursor = { x: sx, y: sy };
+    renderOverlay();
+    return;
+  }
+
+  if (state.tool === 'pose' && !state.playing) {
+    const nextHover = overlay.hitTestHandle(sx, sy, currentBounds());
+    if (nextHover !== state.hoverHandle) {
+      state.hoverHandle = nextHover;
+      dom['stage-overlay'].style.cursor = nextHover ? 'grab' : '';
+      renderOverlay();
+    }
+  }
+}
+
+function applyOverlayDragMove(sample) {
+  const d = state.drag;
+  if (!d || d.pointerId !== sample.pointerId || !engine || !overlay) return;
+  const [sx, sy] = getOverlayCssPoint(sample, false);
 
   if (state.tool === 'behind') {
     state.behindCursor = { x: sx, y: sy };
   }
-
-  if (!state.drag) {
-    if (state.tool === 'pose' && !state.playing) {
-      const nextHover = overlay.hitTestHandle(sx, sy, currentBounds());
-      if (nextHover !== state.hoverHandle) {
-        state.hoverHandle = nextHover;
-        dom['stage-overlay'].style.cursor = nextHover ? 'grab' : '';
-        renderOverlay();
-      }
-    } else if (state.tool === 'behind') {
-      renderOverlay();
-    }
-    return;
-  }
-
-  if (state.drag.pointerId !== e.pointerId) return;
-  const d = state.drag;
 
   if (d.kind === 'handle' || d.kind === 'body') {
     const frame = currentFrame();
@@ -1298,10 +1394,10 @@ function onOverlayPointerMove(e) {
 
     const kind = d.kind === 'body' ? 'move' : d.handle;
     if (kind === 'move') {
-      const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, d.startPose.z);
+      const [wx, wy] = engine.clientToStagePlane(sample.clientX, sample.clientY, d.startPose.z, state.overlayRect);
       let dx = wx - d.startWorld[0];
       let dy = wy - d.startWorld[1];
-      if (e.shiftKey) {
+      if (sample.shiftKey) {
         if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
         else dx = 0;
       }
@@ -1332,38 +1428,37 @@ function onOverlayPointerMove(e) {
 
     d.moved = true;
     d.mutated = true;
-    renderCurrentFrame();
-    syncPoseControls();
+    renderCurrentFrame({ interactive: true });
     return;
   }
 
   if (d.kind === 'draw') {
     const lastCss = d.cssPoints[d.cssPoints.length - 1];
     if (Math.hypot(sx - lastCss[0], sy - lastCss[1]) < 3) return;
-    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, d.zPlane);
+    const [wx, wy] = engine.clientToStagePlane(sample.clientX, sample.clientY, d.zPlane, state.overlayRect);
     d.worldPoints.push([wx, wy]);
     d.cssPoints.push([sx, sy]);
     if (d.attachActorId) {
       d.localPoints.push(engine.worldToActorLocal(d.attachActorId, wx, wy));
     }
-    renderOverlay();
+    renderOverlay({ interactive: true });
     return;
   }
 
   if (d.kind === 'pull') {
-    const [wx, wy] = engine.clientToStagePlane(e.clientX, e.clientY, d.zPlane);
+    const [wx, wy] = engine.clientToStagePlane(sample.clientX, sample.clientY, d.zPlane, state.overlayRect);
     const pt = engine.worldToActorLocal(d.actorId, wx, wy);
     const prev = d.localPoints[d.localPoints.length - 1];
     if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 0.045) return;
     d.localPoints.push(pt);
     d.cssPoints.push([sx, sy]);
     state.statusPill = `Pulling limb (${d.localPoints.length})`;
-    renderOverlay();
+    renderOverlay({ interactive: true });
     return;
   }
 
   if (d.kind === 'dent') {
-    const hit = engine.pickActorAtClient(e.clientX, e.clientY);
+    const hit = engine.pickActorAtClient(sample.clientX, sample.clientY, state.overlayRect);
     if (!hit || hit.actorId !== d.actorId) return;
     const p = [round3(hit.localPoint[0]), round3(hit.localPoint[1]), round3(hit.localPoint[2])];
     const last = d.path[d.path.length - 1].p;
@@ -1371,7 +1466,7 @@ function onOverlayPointerMove(e) {
     const n = getHitLocalNormal(hit.actorId, hit.hitNormal);
     d.path.push({ p, n });
     state.statusPill = `Pressing dent (${d.path.length})`;
-    renderOverlay();
+    renderOverlay({ interactive: true });
     return;
   }
 
@@ -1392,34 +1487,90 @@ function onOverlayPointerMove(e) {
     cap.y = round3(clampNum(d.startY + dyPx / Math.max(1, state.displayHeight), 0.05, 0.95, d.startY));
     d.moved = true;
     d.mutated = true;
-    renderOverlay();
+    renderOverlay({ interactive: true });
     return;
   }
 
   if (d.kind === 'behind') {
-    const [px, py] = engine.clientToBehindPixel(e.clientX, e.clientY);
+    const [px, py] = engine.clientToBehindPixel(sample.clientX, sample.clientY, state.overlayRect);
     const rx = Math.round(px);
     const ry = Math.round(py);
     const last = d.stroke.points[d.stroke.points.length - 1];
     if (Math.hypot(rx - last[0], ry - last[1]) < 2) return;
     d.stroke.points.push([rx, ry]);
-    renderCurrentFrame();
+    renderCurrentFrame({ interactive: true });
   }
+}
+
+function onOverlayPointerMove(e) {
+  if (!engine || !overlay) return;
+  if (state.drag) {
+    if (state.drag.pointerId !== e.pointerId) return;
+    state.pendingDragMove = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      shiftKey: Boolean(e.shiftKey),
+      pointerId: e.pointerId,
+      pointerType: e.pointerType
+    };
+    scheduleOverlayMoveFlush();
+    return;
+  }
+
+  // Skip hover hit-testing & overlay redraws for touch input when not dragging
+  if (e.pointerType === 'touch') return;
+  if (state.tool !== 'behind' && !(state.tool === 'pose' && !state.playing)) return;
+
+  state.pendingHoverMove = {
+    clientX: e.clientX,
+    clientY: e.clientY,
+    pointerType: e.pointerType
+  };
+  scheduleOverlayMoveFlush();
 }
 
 function onOverlayPointerUp(e) {
   const d = state.drag;
-  if (!d || d.pointerId !== e.pointerId) return;
-  dom['stage-overlay'].releasePointerCapture?.(e.pointerId);
+  if (!d) {
+    state.overlayRect = null;
+    return;
+  }
+  if (d.pointerId !== e.pointerId) return;
+
+  // Flush the final queued drag move synchronously so the puppet lands cleanly
+  // at the dropped position (on pointercancel, keep last valid move coords).
+  const queuedMove = state.pendingDragMove?.pointerId === e.pointerId ? state.pendingDragMove : null;
+  cancelPendingOverlayMove();
+  if (queuedMove) {
+    const finalSample =
+      e.type === 'pointerup' && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+        ? {
+            clientX: e.clientX,
+            clientY: e.clientY,
+            shiftKey: Boolean(e.shiftKey),
+            pointerId: e.pointerId,
+            pointerType: e.pointerType
+          }
+        : queuedMove;
+    applyOverlayDragMove(finalSample);
+  }
+
+  try {
+    dom['stage-overlay'].releasePointerCapture?.(e.pointerId);
+  } catch {}
   state.drag = null;
   state.statusPill = null;
+  state.overlayRect = null;
 
   if (d.kind === 'handle' || d.kind === 'body') {
     if (d.mutated) {
       markFrameDirty(state.currentFrameIndex);
       setDirty(true);
+      syncPoseControls();
+      renderCurrentFrame({ interactive: false });
+    } else {
+      renderOverlay();
     }
-    renderOverlay();
     return;
   }
 
@@ -1516,11 +1667,14 @@ function onOverlayPointerUp(e) {
   if (d.kind === 'behind') {
     markFrameDirty(state.currentFrameIndex);
     setDirty(true);
-    renderCurrentFrame();
+    renderCurrentFrame({ interactive: false });
   }
 }
 
 function onOverlayPointerLeave() {
+  if (!state.drag) {
+    cancelPendingOverlayMove();
+  }
   if (state.tool === 'behind') {
     state.behindCursor = null;
     renderOverlay();
@@ -1536,9 +1690,11 @@ function onOverlayPointerLeave() {
 // ============================================================================
 
 function selectActor(actorId) {
-  state.selectedActorId = actorId && state.project.cast.some((a) => a.id === actorId)
+  const nextId = actorId && state.project.cast.some((a) => a.id === actorId)
     ? actorId
     : null;
+  if (nextId === state.selectedActorId) return;
+  state.selectedActorId = nextId;
   syncRightPanelVisibility();
   syncActorListUI();
   syncPoseControls();
@@ -2187,6 +2343,7 @@ function deleteFrame() {
 function startPlayback() {
   if (state.playing || state.project.frames.length === 0) return;
   if (state.pendingStrokes.length > 0) finishPendingClay();
+  cancelPendingOverlayMove();
   closeAllMenus();
   state.playing = true;
   state.playFrameIndex = state.currentFrameIndex;
@@ -2412,6 +2569,8 @@ async function openProjectFromFile(file) {
 
 function loadProject(nextProject, { resetHistory = false, markDirty = false } = {}) {
   if (state.playing) stopPlayback();
+  cancelPendingOverlayMove();
+  state.overlayRect = null;
   clearPendingInk();
   state.project = normalizeProject(nextProject);
   state.currentFrameIndex = 0;
@@ -3040,6 +3199,8 @@ async function setMode(nextMode, { persist = true } = {}) {
 
   if (isPlay) {
     if (state.playing) stopPlayback();
+    cancelPendingOverlayMove();
+    state.overlayRect = null;
     closeAllMenus();
     clearTimeout(state.thumbTimer);
     state.thumbTimer = null;
@@ -3858,6 +4019,7 @@ function wireEvents() {
 
   // Resize observer & visualViewport sync (keeps iPad Safari bars/keyboard from shifting menus off-screen)
   const syncViewportAndMenus = ({ resetScroll = false } = {}) => {
+    state.overlayRect = null;
     if (resetScroll && (window.scrollX !== 0 || window.scrollY !== 0)) {
       window.scrollTo(0, 0);
     }
@@ -3870,6 +4032,7 @@ function wireEvents() {
   };
   window.addEventListener('resize', () => syncViewportAndMenus({ resetScroll: true }));
   window.addEventListener('orientationchange', () => {
+    state.overlayRect = null;
     setTimeout(() => syncViewportAndMenus({ resetScroll: true }), 120);
   });
   if (window.visualViewport) {
@@ -3889,6 +4052,7 @@ function wireEvents() {
   });
   if (typeof ResizeObserver === 'function' && dom['canvas-shell']) {
     const ro = new ResizeObserver(() => {
+      state.overlayRect = null;
       if (state.mode !== 'studio') return;
       resizeStageViewport();
       renderCurrentFrame();

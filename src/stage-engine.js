@@ -21,6 +21,24 @@ const ONION_BEFORE_COLOR = '#2563eb';
 const ONION_AFTER_COLOR = '#10b981';
 const MAX_ONION_CACHE = 48;
 const MAX_SET_CACHE = 4;
+const SHADOW_DRAG_INTERVAL_MS = 64;
+
+const _captionLayoutCache = new WeakMap();
+
+function resolveStageDpr() {
+  if (typeof window === 'undefined') return 1;
+  const raw = window.devicePixelRatio || 1;
+  const isCoarse =
+    Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
+  return Math.min(raw, isCoarse ? 1.5 : 2);
+}
+
+function nowMs() {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 function wrapCaptionLines(ctx, text, maxWidth) {
   const raw = String(text ?? '').replace(/\r/g, '');
@@ -73,9 +91,23 @@ function traceRoundedRect(ctx, x, y, w, h, r) {
 }
 
 export function computeCaptionLayout(ctx, cap, width, height) {
-  const s = Math.max(0.12, width / 960);
+  const isObj = cap && typeof cap === 'object';
   const style = cap?.style === 'shout' || cap?.style === 'caption' ? cap.style : 'speech';
-  const fontSize = Math.max(4, Math.round((Number(cap?.fontSize) || 20) * s));
+  const tailDir = cap?.tailDir === 'right' ? 'right' : cap?.tailDir === 'none' ? 'none' : 'left';
+  const rawText = String(cap?.text ?? '');
+  const rawFontSize = Number(cap?.fontSize) || 20;
+  const rawX = Number(cap?.x) || 0.5;
+  const rawY = Number(cap?.y) || 0.22;
+  const cacheSig = isObj && ctx
+    ? `${width}|${height}|${style}|${tailDir}|${rawFontSize}|${rawX}|${rawY}|${rawText}`
+    : null;
+  if (cacheSig) {
+    const cached = _captionLayoutCache.get(cap);
+    if (cached && cached.sig === cacheSig) return cached.layout;
+  }
+
+  const s = Math.max(0.12, width / 960);
+  const fontSize = Math.max(4, Math.round(rawFontSize * s));
   const lineHeight = fontSize * 1.24;
   const font = `${style === 'shout' ? 800 : 700} ${fontSize}px Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
 
@@ -88,8 +120,8 @@ export function computeCaptionLayout(ctx, cap, width, height) {
     : Math.max(36, Math.min(width * 0.48, 360 * s));
 
   const lines = ctx
-    ? wrapCaptionLines(ctx, cap?.text || '', maxTextW)
-    : String(cap?.text || '').split('\n');
+    ? wrapCaptionLines(ctx, rawText, maxTextW)
+    : rawText.split('\n');
 
   let textW = 0;
   for (const line of lines) {
@@ -103,16 +135,16 @@ export function computeCaptionLayout(ctx, cap, width, height) {
   const boxW = Math.max(42 * s, textW + padX * 2);
   const boxH = Math.max(28 * s, lines.length * lineHeight + padY * 2);
 
-  const cx = Math.max(0.05, Math.min(0.95, Number(cap?.x) || 0.5)) * width;
-  const cy = Math.max(0.05, Math.min(0.95, Number(cap?.y) || 0.22)) * height;
+  const cx = Math.max(0.05, Math.min(0.95, rawX)) * width;
+  const cy = Math.max(0.05, Math.min(0.95, rawY)) * height;
   const x = cx - boxW / 2;
   const y = cy - boxH / 2;
-  const tailH = style === 'speech' && cap?.tailDir !== 'none' ? 14 * s : 0;
+  const tailH = style === 'speech' && tailDir !== 'none' ? 14 * s : 0;
 
-  return {
+  const layout = {
     id: cap?.id ?? null,
     style,
-    tailDir: cap?.tailDir === 'right' ? 'right' : cap?.tailDir === 'none' ? 'none' : 'left',
+    tailDir,
     cx,
     cy,
     x,
@@ -126,6 +158,10 @@ export function computeCaptionLayout(ctx, cap, width, height) {
     lines,
     scale: s
   };
+  if (cacheSig) {
+    _captionLayoutCache.set(cap, { sig: cacheSig, layout });
+  }
+  return layout;
 }
 
 function traceSpeechBubble(ctx, lay) {
@@ -176,7 +212,7 @@ function traceShoutBurst(ctx, lay) {
   ctx.closePath();
 }
 
-export function drawCaptionsOnCanvas(ctx, captions, width, height, { selectedId = null, showSelection = false } = {}) {
+export function drawCaptionsOnCanvas(ctx, captions, width, height, { selectedId = null, showSelection = false, interactive = false } = {}) {
   if (!ctx || !Array.isArray(captions) || !captions.length) return;
   for (const cap of captions) {
     if (!cap) continue;
@@ -189,9 +225,11 @@ export function drawCaptionsOnCanvas(ctx, captions, width, height, { selectedId 
     const strokeW = Math.max(1, 2.2 * s);
 
     ctx.save();
-    ctx.shadowColor = 'rgba(15, 18, 25, 0.24)';
-    ctx.shadowBlur = Math.max(1, 10 * s);
-    ctx.shadowOffsetY = Math.max(0.5, 3 * s);
+    if (!interactive) {
+      ctx.shadowColor = 'rgba(15, 18, 25, 0.24)';
+      ctx.shadowBlur = Math.max(1, 10 * s);
+      ctx.shadowOffsetY = Math.max(0.5, 3 * s);
+    }
 
     if (lay.style === 'shout') {
       traceShoutBurst(ctx, lay);
@@ -269,7 +307,7 @@ export class ClayStageEngine {
 
     this.cssWidth = webglCanvas.clientWidth || webglCanvas.width || 960;
     this.cssHeight = webglCanvas.clientHeight || webglCanvas.height || 540;
-    this.dpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2);
+    this.dpr = resolveStageDpr();
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(this.cssWidth, this.cssHeight, false);
 
@@ -316,7 +354,27 @@ export class ClayStageEngine {
     this.onionCache = new Map();
     this.onionScratch = document.createElement('canvas');
     this.onionScratchCtx = this.onionScratch.getContext('2d');
+    this._onionRevision = 0;
+    this._onionDrawKey = null;
+    this._onionIsClear = true;
     this.raycaster = new THREE.Raycaster();
+    this._vec2 = new THREE.Vector2();
+    this._vec3A = new THREE.Vector3();
+    this._vec3B = new THREE.Vector3();
+    this._plane = new THREE.Plane();
+    this._tmpColor = new THREE.Color();
+    this._poseScratch = { ...DEFAULT_POSE, x: 0, y: 0, look: [0, 0] };
+    this._lastCastRef = null;
+    this._lastCastLen = -1;
+    this._lastBoilVal = null;
+    this._lastSetUpdateFrame = -1;
+    this._lastSetUpdateBoil = -1;
+    this._shadowsDirty = true;
+    this._lastShadowUpdateMs = 0;
+    this.isInteractive = false;
+    this._lastInteractive = false;
+    this._lensInteractiveActive = false;
+    this._savedPassEnabled = null;
     this.lastProject = null;
     this.lastFrameIndex = 0;
     this.lastBoilFrame = 0;
@@ -324,11 +382,19 @@ export class ClayStageEngine {
     this.disposed = false;
   }
 
+  setInteractive(active) {
+    this.isInteractive = Boolean(active);
+  }
+
+  renderFrame(project, frameIndex, opts) {
+    return this.applyFrame(project, frameIndex, opts);
+  }
+
   resize(width, height) {
     if (this.disposed) return;
     const w = Math.max(1, Math.round(width));
     const h = Math.max(1, Math.round(height));
-    const dpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2);
+    const dpr = resolveStageDpr();
 
     this.cssWidth = w;
     this.cssHeight = h;
@@ -356,6 +422,7 @@ export class ClayStageEngine {
     this.behindPlane?.fitToCamera(this.camera);
     this.lens?.setSize();
     this.invalidateOnionCache();
+    this._shadowsDirty = true;
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -439,10 +506,10 @@ export class ClayStageEngine {
 
     if (switchedSet || aspectChanged) {
       this._fitBehindToActiveBase();
-      this.renderer.shadowMap.needsUpdate = true;
+      this._shadowsDirty = true;
       this.invalidateOnionCache();
     } else if (lightChanged) {
-      this.renderer.shadowMap.needsUpdate = true;
+      this._shadowsDirty = true;
       this.invalidateOnionCache();
     }
   }
@@ -492,7 +559,35 @@ export class ClayStageEngine {
       actor,
       doodle: d,
       wrapper,
-      _lastFlipped: false
+      _lastOpsRef: actor.ops,
+      _lastOpsLen: Array.isArray(actor.ops) ? actor.ops.length : 0,
+      _lastSeed: actor.seed,
+      _lastEyes: actor.eyes !== false,
+      _lastFlipped: false,
+      _hasPoseCache: false,
+      _lastSquash: 1,
+      _lastBend: 0,
+      _lastSway: 0,
+      _lastTwist: 0,
+      _lastStep: 0,
+      _lastLift: 0,
+      _lastSwell: 1,
+      _lastRipple: 0,
+      _lastPhase: 0,
+      _lastTurn: 0,
+      _lastLean: 0,
+      _lastPoseEyes: 1,
+      _lastShut: 0,
+      _lastMouth: 'smile',
+      _lastLookX: 0,
+      _lastLookY: 0,
+      _poseLook: [0, 0],
+      _hasWrapperCache: false,
+      _lastWx: 0,
+      _lastWy: 0,
+      _lastWz: 0,
+      _lastScale: 1,
+      _lastVisible: true
     };
   }
 
@@ -513,10 +608,27 @@ export class ClayStageEngine {
     for (const actor of list) {
       if (!actor?.id) continue;
       seen.add(actor.id);
-      const sig = recipeSignature(actor);
       const existing = this.actorEntries.get(actor.id);
+      const opsLen = Array.isArray(actor.ops) ? actor.ops.length : 0;
+      const actorEyes = actor.eyes !== false;
+      // Fast path: avoid JSON.stringify(recipeSignature) when actor recipe fields are unchanged
+      if (
+        existing &&
+        existing.actor === actor &&
+        existing._lastOpsRef === actor.ops &&
+        existing._lastOpsLen === opsLen &&
+        existing._lastSeed === actor.seed &&
+        existing._lastEyes === actorEyes
+      ) {
+        continue;
+      }
+      const sig = recipeSignature(actor);
       if (existing && existing.signature === sig) {
         existing.actor = actor;
+        existing._lastOpsRef = actor.ops;
+        existing._lastOpsLen = opsLen;
+        existing._lastSeed = actor.seed;
+        existing._lastEyes = actorEyes;
         continue;
       }
       if (existing) {
@@ -536,9 +648,12 @@ export class ClayStageEngine {
       }
     }
 
+    this._lastCastRef = cast;
+    this._lastCastLen = list.length;
+
     if (changed) {
       this.invalidateOnionCache();
-      this.renderer.shadowMap.needsUpdate = true;
+      this._shadowsDirty = true;
     }
   }
 
@@ -565,43 +680,161 @@ export class ClayStageEngine {
   _applyActorPose(entry, pose, worldOffset = null) {
     const p = pose || DEFAULT_POSE;
     const d = entry.doodle;
-    d.pose({ ...p, x: 0, y: 0 });
-    d.group.position.set(0, 0, 0);
+
+    const squash = p.squash ?? 1;
+    const bend = p.bend ?? 0;
+    const sway = p.sway ?? 0;
+    const twist = p.twist ?? 0;
+    const step = p.step ?? 0;
+    const lift = p.lift ?? 0;
+    const swell = p.swell ?? 1;
+    const ripple = p.ripple ?? 0;
+    const phase = p.phase ?? 0;
+    const turn = p.turn ?? 0;
+    const lean = p.lean ?? 0;
+    const poseEyes = p.eyes ?? 1;
+    const shut = p.shut ?? 0;
+    const mouth = p.mouth ?? 'smile';
+    const lookX = Array.isArray(p.look) ? (p.look[0] ?? 0) : 0;
+    const lookY = Array.isArray(p.look) ? (p.look[1] ?? 0) : 0;
+
+    let changed = false;
+
+    const poseChanged =
+      !entry._hasPoseCache ||
+      entry._lastSquash !== squash ||
+      entry._lastBend !== bend ||
+      entry._lastSway !== sway ||
+      entry._lastTwist !== twist ||
+      entry._lastStep !== step ||
+      entry._lastLift !== lift ||
+      entry._lastSwell !== swell ||
+      entry._lastRipple !== ripple ||
+      entry._lastPhase !== phase ||
+      entry._lastTurn !== turn ||
+      entry._lastLean !== lean ||
+      entry._lastPoseEyes !== poseEyes ||
+      entry._lastShut !== shut ||
+      entry._lastMouth !== mouth ||
+      entry._lastLookX !== lookX ||
+      entry._lastLookY !== lookY;
+
+    if (poseChanged) {
+      const ps = this._poseScratch;
+      ps.x = 0;
+      ps.y = 0;
+      ps.z = 0;
+      ps.squash = squash;
+      ps.bend = bend;
+      ps.sway = sway;
+      ps.twist = twist;
+      ps.step = step;
+      ps.lift = lift;
+      ps.swell = swell;
+      ps.ripple = ripple;
+      ps.phase = phase;
+      ps.turn = turn;
+      ps.lean = lean;
+      ps.eyes = poseEyes;
+      ps.shut = shut;
+      ps.mouth = mouth;
+      // Per-entry look array prevents shallow-copy aliasing inside claydoodle's P = { ...REST, ...next }
+      entry._poseLook[0] = lookX;
+      entry._poseLook[1] = lookY;
+      ps.look = entry._poseLook;
+      d.pose(ps);
+      d.group.position.set(0, 0, 0);
+
+      entry._hasPoseCache = true;
+      entry._lastSquash = squash;
+      entry._lastBend = bend;
+      entry._lastSway = sway;
+      entry._lastTwist = twist;
+      entry._lastStep = step;
+      entry._lastLift = lift;
+      entry._lastSwell = swell;
+      entry._lastRipple = ripple;
+      entry._lastPhase = phase;
+      entry._lastTurn = turn;
+      entry._lastLean = lean;
+      entry._lastPoseEyes = poseEyes;
+      entry._lastShut = shut;
+      entry._lastMouth = mouth;
+      entry._lastLookX = lookX;
+      entry._lastLookY = lookY;
+      changed = true;
+    }
 
     const originX = d.origin?.[0] ?? 0;
-    const wx = worldOffset ? worldOffset.x : (p.x ?? 0);
+    const wx = originX + (worldOffset ? worldOffset.x : (p.x ?? 0));
     const wy = worldOffset ? worldOffset.y : (p.y ?? 0);
     const wz = worldOffset ? worldOffset.z : (p.z ?? 0);
-    entry.wrapper.position.set(originX + wx, wy, wz);
-
     const flipped = Boolean(p.flipX);
     const totalScale = Math.max(0.05, (entry.actor.scale ?? 1) * (p.scale ?? 1));
-    entry.wrapper.scale.set(totalScale * (flipped ? -1 : 1), totalScale, totalScale);
-    this._setEntryDoubleSide(entry, flipped);
-    entry.wrapper.visible = p.visible !== false;
+    const visible = p.visible !== false;
+
+    const wrapperChanged =
+      !entry._hasWrapperCache ||
+      entry._lastWx !== wx ||
+      entry._lastWy !== wy ||
+      entry._lastWz !== wz ||
+      entry._lastScale !== totalScale ||
+      entry._lastFlipped !== flipped ||
+      entry._lastVisible !== visible;
+
+    if (wrapperChanged) {
+      entry.wrapper.position.set(wx, wy, wz);
+      entry.wrapper.scale.set(totalScale * (flipped ? -1 : 1), totalScale, totalScale);
+      if (entry._lastFlipped !== flipped) {
+        this._setEntryDoubleSide(entry, flipped);
+      }
+      entry.wrapper.visible = visible;
+
+      entry._hasWrapperCache = true;
+      entry._lastWx = wx;
+      entry._lastWy = wy;
+      entry._lastWz = wz;
+      entry._lastScale = totalScale;
+      entry._lastVisible = visible;
+      changed = true;
+    }
+
+    return changed;
   }
 
   _applyPosesForFrame(project, frameIndex, nextIndex = frameIndex, tweenT = 0) {
     const frames = project?.frames || [];
-    if (!frames.length) return;
-    const posesMap = {};
-    if (Array.isArray(project?.cast)) {
-      for (const actor of project.cast) {
-        if (actor?.id) {
-          posesMap[actor.id] = interpolatePose(frames, frameIndex, nextIndex, tweenT, actor.id);
+    if (!frames.length) return false;
+    const isExact = frameIndex === nextIndex || tweenT <= 0;
+    let posesMap = null;
+    if (isExact) {
+      posesMap = frames[Math.max(0, Math.min(frames.length - 1, frameIndex))]?.poses || null;
+    } else {
+      posesMap = {};
+      if (Array.isArray(project?.cast)) {
+        for (const actor of project.cast) {
+          if (actor?.id) {
+            posesMap[actor.id] = interpolatePose(frames, frameIndex, nextIndex, tweenT, actor.id);
+          }
+        }
+      }
+      for (const entry of this.actorEntries.values()) {
+        if (!(entry.actorId in posesMap)) {
+          posesMap[entry.actorId] = interpolatePose(frames, frameIndex, nextIndex, tweenT, entry.actorId);
         }
       }
     }
+    let anyChanged = false;
     for (const entry of this.actorEntries.values()) {
-      if (!(entry.actorId in posesMap)) {
-        posesMap[entry.actorId] = interpolatePose(frames, frameIndex, nextIndex, tweenT, entry.actorId);
+      const pose = posesMap?.[entry.actorId] || DEFAULT_POSE;
+      const worldOffset = pose.parentId
+        ? resolveActorWorldOffset(posesMap, entry.actorId)
+        : null;
+      if (this._applyActorPose(entry, pose, worldOffset)) {
+        anyChanged = true;
       }
     }
-    for (const entry of this.actorEntries.values()) {
-      const pose = posesMap[entry.actorId] || DEFAULT_POSE;
-      const worldOffset = resolveActorWorldOffset(posesMap, entry.actorId);
-      this._applyActorPose(entry, pose, worldOffset);
-    }
+    return anyChanged;
   }
 
   getActorWorldPos(project, frameIndex, actorId) {
@@ -623,23 +856,50 @@ export class ClayStageEngine {
     const start = Math.max(0, currentFrameIndex - radius);
     const end = Math.min(frames.length - 1, currentFrameIndex + radius);
     const points = [];
+    const cssW = this.webglCanvas.clientWidth || this.cssWidth || 960;
+    const cssH = this.webglCanvas.clientHeight || this.cssHeight || 540;
 
     const projectAt = (i, j, t, isKey) => {
-      const posesMap = {};
-      if (Array.isArray(project?.cast)) {
-        for (const actor of project.cast) {
-          if (actor?.id) posesMap[actor.id] = interpolatePose(frames, i, j, t, actor.id);
+      let wx = originX;
+      let wy = midH;
+      let wz = 0;
+      let ox = 0;
+      let oy = 0;
+      let oz = 0;
+      let pScale = 1;
+
+      if (i === j || t <= 0) {
+        const framePoses = frames[i]?.poses;
+        const p = framePoses?.[actorId] || DEFAULT_POSE;
+        pScale = p.scale ?? 1;
+        if (p.parentId) {
+          const off = resolveActorWorldOffset(framePoses, actorId);
+          ox = off.x; oy = off.y; oz = off.z;
+        } else {
+          ox = p.x ?? 0; oy = p.y ?? 0; oz = p.z ?? 0;
+        }
+      } else {
+        const p = interpolatePose(frames, i, j, t, actorId);
+        pScale = p.scale ?? 1;
+        ox = p.x ?? 0; oy = p.y ?? 0; oz = p.z ?? 0;
+        let parentId = p.parentId || null;
+        if (parentId) {
+          const visited = new Set([actorId]);
+          while (parentId && !visited.has(parentId)) {
+            visited.add(parentId);
+            const pp = interpolatePose(frames, i, j, t, parentId);
+            ox += Number(pp.x) || 0;
+            oy += Number(pp.y) || 0;
+            oz += Number(pp.z) || 0;
+            parentId = pp.parentId || null;
+          }
         }
       }
-      if (!(actorId in posesMap)) {
-        posesMap[actorId] = interpolatePose(frames, i, j, t, actorId);
-      }
-      const p = posesMap[actorId] || DEFAULT_POSE;
-      const off = resolveActorWorldOffset(posesMap, actorId);
-      const wx = originX + off.x;
-      const wy = off.y + midH * (p.scale ?? 1);
-      const wz = off.z;
-      const [sx, sy] = this.worldToCanvasCss(wx, wy, wz);
+
+      wx = originX + ox;
+      wy = oy + midH * pScale;
+      wz = oz;
+      const [sx, sy] = this.worldToCanvasCss(wx, wy, wz, cssW, cssH);
       points.push({ sx, sy, isKey, isCurrent: isKey && i === currentFrameIndex, frameIndex: i });
     };
 
@@ -678,28 +938,34 @@ export class ClayStageEngine {
 
     const savedSetVis = this.setBundle?.setGroup ? this.setBundle.setGroup.visible : true;
     const savedBehindVis = this.behindPlane?.mesh ? this.behindPlane.mesh.visible : false;
-    const savedClearColor = this.renderer.getClearColor(new THREE.Color());
+    const savedClearColor = this.renderer.getClearColor(this._tmpColor);
     const savedClearAlpha = this.renderer.getClearAlpha();
     const savedShadowAuto = this.renderer.shadowMap.autoUpdate;
 
-    // Save current actor wrapper states & poses
+    // Save current actor wrapper states & poses without cloning Vector3s
     const savedStates = [];
     for (const entry of this.actorEntries.values()) {
+      const pos = entry.wrapper.position;
+      const sc = entry.wrapper.scale;
+      const curPose = entry.doodle.current();
       savedStates.push({
         entry,
-        pose: { ...entry.doodle.current() },
-        pos: entry.wrapper.position.clone(),
-        scale: entry.wrapper.scale.clone(),
+        pose: {
+          ...curPose,
+          look: Array.isArray(curPose.look) ? [curPose.look[0], curPose.look[1]] : [0, 0]
+        },
+        px: pos.x, py: pos.y, pz: pos.z,
+        sx: sc.x, sy: sc.y, sz: sc.z,
         visible: entry.wrapper.visible,
         flipped: Boolean(entry._lastFlipped)
       });
     }
 
     this._applyPosesForFrame(project, frameIndex, frameIndex, 0);
-    if (project.stage?.boil) {
-      kit.boil(boilKey);
-    } else {
-      kit.boil(0);
+    const targetBoil = project.stage?.boil ? boilKey : 0;
+    if (this._lastBoilVal !== targetBoil) {
+      kit.boil(targetBoil);
+      this._lastBoilVal = targetBoil;
     }
 
     if (this.setBundle?.setGroup) this.setBundle.setGroup.visible = false;
@@ -724,10 +990,12 @@ export class ClayStageEngine {
     for (const st of savedStates) {
       st.entry.doodle.pose({ ...st.pose, x: 0, y: 0 });
       st.entry.doodle.group.position.set(0, 0, 0);
-      st.entry.wrapper.position.copy(st.pos);
-      st.entry.wrapper.scale.copy(st.scale);
+      st.entry.wrapper.position.set(st.px, st.py, st.pz);
+      st.entry.wrapper.scale.set(st.sx, st.sy, st.sz);
       st.entry.wrapper.visible = st.visible;
       this._setEntryDoubleSide(st.entry, st.flipped);
+      st.entry._hasPoseCache = false;
+      st.entry._hasWrapperCache = false;
     }
 
     this.onionCache.set(key, cacheCanvas);
@@ -739,30 +1007,45 @@ export class ClayStageEngine {
   }
 
   _clearOnion() {
-    if (!this.onionCtx || !this.onionCanvas) return;
+    if (!this.onionCtx || !this.onionCanvas || this._onionIsClear) return;
     this.onionCtx.clearRect(0, 0, this.onionCanvas.width, this.onionCanvas.height);
+    this._onionIsClear = true;
+    this._onionDrawKey = null;
   }
 
   _renderOnionSkin(project, frameIndex, showOnion) {
     if (!this.onionCtx || !this.onionCanvas) return;
-    this._clearOnion();
-    if (!showOnion || !project?.frames?.length) return;
+    if (!showOnion || !project?.frames?.length) {
+      this._clearOnion();
+      return;
+    }
 
     const onion = project?.stage?.onion || {};
     const beforeCount = Math.max(0, Math.min(3, Math.round(onion.before ?? 1)));
     const afterCount = Math.max(0, Math.min(2, Math.round(onion.after ?? 0)));
     const baseOpacity = Math.max(0.05, Math.min(0.85, onion.opacity ?? 0.35));
-    if (beforeCount === 0 && afterCount === 0) return;
+    if (beforeCount === 0 && afterCount === 0) {
+      this._clearOnion();
+      return;
+    }
 
     const w = this.onionCanvas.width;
     const h = this.onionCanvas.height;
+    const boilEnabled = Boolean(project.stage?.boil);
+    const c = this.lastCamPose;
+    const camKey = c ? `${c.zoom.toFixed(2)},${c.panX.toFixed(2)},${c.panY.toFixed(2)}` : '1,0,0';
+    const drawKey = `${frameIndex}|${beforeCount}|${afterCount}|${baseOpacity.toFixed(2)}|${boilEnabled ? 1 : 0}|${camKey}|${w}x${h}|${this._onionRevision}`;
+    if (!this._onionIsClear && this._onionDrawKey === drawKey) {
+      return;
+    }
+
+    this.onionCtx.clearRect(0, 0, w, h);
     if (this.onionScratch.width !== w || this.onionScratch.height !== h) {
       this.onionScratch.width = w;
       this.onionScratch.height = h;
     }
 
     const totalFrames = project.frames.length;
-    const boilEnabled = Boolean(project.stage?.boil);
     const items = [];
 
     for (let step = beforeCount; step >= 1; step--) {
@@ -806,23 +1089,68 @@ export class ClayStageEngine {
       this.onionCtx.drawImage(this.onionScratch, 0, 0, w, h);
       this.onionCtx.restore();
     }
+
+    this._onionDrawKey = drawKey;
+    this._onionIsClear = false;
+  }
+
+  _setLensInteractive(isDrag) {
+    const passes = this.lens?.composer?.passes;
+    if (!passes || passes.length < 5) return;
+    if (isDrag) {
+      if (this._lensInteractiveActive) return;
+      this._savedPassEnabled = [
+        passes[1].enabled,
+        passes[2].enabled,
+        passes[4].enabled
+      ];
+      // Disable H-tilt blur, V-tilt blur, and FINISH (FXAA/grain/vignette) during drag.
+      // Keeping RenderPass -> OutputPass preserves the exact HalfFloat RT + compiled clay
+      // shader program cache key (eliminates multi-second WebGL shader recompilation spikes
+      // and avoids any tone-mapping/color shift between drag and drop).
+      passes[1].enabled = false;
+      passes[2].enabled = false;
+      passes[4].enabled = false;
+      this._lensInteractiveActive = true;
+    } else {
+      if (!this._lensInteractiveActive) return;
+      const saved = this._savedPassEnabled;
+      if (saved) {
+        passes[1].enabled = saved[0];
+        passes[2].enabled = saved[1];
+        passes[4].enabled = saved[2];
+      }
+      this._lensInteractiveActive = false;
+    }
   }
 
   applyFrame(project, frameIndex, {
     nextIndex = frameIndex,
     tweenT = 0,
     boilFrame = frameIndex,
-    showOnion = false
+    showOnion = false,
+    interactive = this.isInteractive
   } = {}) {
     if (this.disposed || !project) return;
+    const isDrag = Boolean(interactive);
+    const exitingInteractive = this._lastInteractive && !isDrag;
+    this._lastInteractive = isDrag;
+
+    const prevFrameIndex = this.lastFrameIndex;
+    const prevStage = this.lastProject?.stage;
     this.lastProject = project;
     const frames = project.frames || [];
     const safeIdx = Math.max(0, Math.min(Math.max(0, frames.length - 1), frameIndex));
     this.lastFrameIndex = safeIdx;
     this.lastBoilFrame = boilFrame;
 
-    this.syncStage(project, safeIdx);
-    this.syncCast(project.cast);
+    // During interactive drag on the same frame/stage/cast, skip redundant sync traversals
+    if (!isDrag || !this.setBundle || safeIdx !== prevFrameIndex || prevStage !== project.stage) {
+      this.syncStage(project, safeIdx);
+    }
+    if (!isDrag || project.cast !== this._lastCastRef || (project.cast?.length ?? 0) !== this._lastCastLen) {
+      this.syncCast(project.cast);
+    }
 
     const camPose = interpolateCamera(frames, safeIdx, nextIndex, tweenT);
     this.lastCamPose = camPose;
@@ -830,30 +1158,52 @@ export class ClayStageEngine {
       applyCameraPose(this.camera, this.setBundle.baseCamera, camPose);
     }
 
-    // Capture onion skin before final main-frame render so webglCanvas ends with the current crisp frame.
-    if (showOnion) {
-      this._renderOnionSkin(project, safeIdx, true);
-    } else {
-      this._clearOnion();
+    // During active drag, onion frames are static — leave existing onionCanvas intact!
+    if (!isDrag) {
+      if (showOnion) {
+        this._renderOnionSkin(project, safeIdx, true);
+      } else {
+        this._clearOnion();
+      }
     }
 
     const frame = frames[safeIdx];
     const fps = project.stage?.fps || 12;
-    this.setBundle?.update(safeIdx / fps, boilFrame);
-
-    this._applyPosesForFrame(project, safeIdx, nextIndex, tweenT);
-
-    if (project.stage?.boil) {
-      kit.boil(boilFrame);
-    } else {
-      kit.boil(0);
+    const frameTime = safeIdx / fps;
+    if (!isDrag || safeIdx !== this._lastSetUpdateFrame || boilFrame !== this._lastSetUpdateBoil) {
+      this.setBundle?.update(frameTime, boilFrame);
+      this._lastSetUpdateFrame = safeIdx;
+      this._lastSetUpdateBoil = boilFrame;
     }
 
+    const posesChanged = this._applyPosesForFrame(project, safeIdx, nextIndex, tweenT);
+    if (posesChanged) {
+      this._shadowsDirty = true;
+    }
+
+    const boilTarget = project.stage?.boil ? boilFrame : 0;
+    if (this._lastBoilVal !== boilTarget) {
+      kit.boil(boilTarget);
+      this._lastBoilVal = boilTarget;
+    }
+
+    // Memoized inside createBehindPlane: zero draw/upload when behind layer is unchanged,
+    // while still updating live strokes when painting with the Behind brush tool.
     this.behindPlane?.redraw(frame, this.bgImage, project.stage.width, project.stage.height);
 
-    this.renderer.shadowMap.needsUpdate = true;
+    const now = nowMs();
+    if (exitingInteractive) {
+      this._shadowsDirty = true;
+    }
+    if (this._shadowsDirty && (!isDrag || now - this._lastShadowUpdateMs >= SHADOW_DRAG_INTERVAL_MS)) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this._shadowsDirty = false;
+      this._lastShadowUpdateMs = now;
+    }
+
     this.renderer.setClearColor(0x000000, 1);
     if (this.lens) {
+      this._setLensInteractive(isDrag);
       this.lens.render(boilFrame);
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -866,7 +1216,8 @@ export class ClayStageEngine {
       nextIndex,
       tweenT,
       boilFrame: frameIndex,
-      showOnion: false
+      showOnion: false,
+      interactive: false
     });
     const frames = project?.frames || [];
     const safeIdx = Math.max(0, Math.min(Math.max(0, frames.length - 1), frameIndex));
@@ -906,12 +1257,15 @@ export class ClayStageEngine {
       nextIndex: frameIndex,
       tweenT: 0,
       boilFrame: frameIndex,
-      showOnion: false
+      showOnion: false,
+      interactive: false
     });
     return this.captureThumbnail(width, height);
   }
 
   invalidateOnionCache(frameIndex = null) {
+    this._onionRevision++;
+    this._onionDrawKey = null;
     if (frameIndex == null) {
       this.onionCache.clear();
       return;
@@ -930,8 +1284,8 @@ export class ClayStageEngine {
     return { wrapper: entry.wrapper, doodle: entry.doodle, actor: entry.actor };
   }
 
-  _clientToNdc(clientX, clientY) {
-    const rect = this.webglCanvas.getBoundingClientRect();
+  _clientToNdc(clientX, clientY, cachedRect = null) {
+    const rect = cachedRect || this.webglCanvas.getBoundingClientRect();
     const w = Math.max(1, rect.width);
     const h = Math.max(1, rect.height);
     const x = ((clientX - rect.left) / w) * 2 - 1;
@@ -939,11 +1293,12 @@ export class ClayStageEngine {
     return { x, y, rect };
   }
 
-  pickActorAtClient(clientX, clientY) {
+  pickActorAtClient(clientX, clientY, cachedRect = null) {
     if (this.disposed || !this.actorEntries.size) return null;
     this.camera.updateMatrixWorld();
-    const { x, y } = this._clientToNdc(clientX, clientY);
-    this.raycaster.setFromCamera(new THREE.Vector2(x, y), this.camera);
+    const { x, y } = this._clientToNdc(clientX, clientY, cachedRect);
+    this._vec2.set(x, y);
+    this.raycaster.setFromCamera(this._vec2, this.camera);
 
     const targets = [];
     for (const entry of this.actorEntries.values()) {
@@ -985,14 +1340,14 @@ export class ClayStageEngine {
       return false;
     });
 
-    const localVec = hit.point.clone();
-    entry.doodle.hull.worldToLocal(localVec);
-    const localPoint = [localVec.x, localVec.y + (entry.doodle.foot ?? 0), localVec.z];
+    this._vec3A.copy(hit.point);
+    entry.doodle.hull.worldToLocal(this._vec3A);
+    const localPoint = [this._vec3A.x, this._vec3A.y + (entry.doodle.foot ?? 0), this._vec3A.z];
 
     let hitNormal = [0, 0, 1];
     if (hit.face?.normal) {
-      const n = hit.face.normal.clone().normalize();
-      hitNormal = [n.x, n.y, n.z];
+      this._vec3B.copy(hit.face.normal).normalize();
+      hitNormal = [this._vec3B.x, this._vec3B.y, this._vec3B.z];
     }
 
     return {
@@ -1005,15 +1360,16 @@ export class ClayStageEngine {
     };
   }
 
-  clientToStagePlane(clientX, clientY, zPlane = 0) {
+  clientToStagePlane(clientX, clientY, zPlane = 0, cachedRect = null) {
     this.camera.updateMatrixWorld();
-    const { x, y } = this._clientToNdc(clientX, clientY);
-    this.raycaster.setFromCamera(new THREE.Vector2(x, y), this.camera);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -zPlane);
-    const target = new THREE.Vector3();
-    const ok = this.raycaster.ray.intersectPlane(plane, target);
+    const { x, y } = this._clientToNdc(clientX, clientY, cachedRect);
+    this._vec2.set(x, y);
+    this.raycaster.setFromCamera(this._vec2, this.camera);
+    this._vec3B.set(0, 0, 1);
+    this._plane.set(this._vec3B, -zPlane);
+    const ok = this.raycaster.ray.intersectPlane(this._plane, this._vec3A);
     if (!ok) return [0, 0];
-    return [target.x, target.y];
+    return [this._vec3A.x, this._vec3A.y];
   }
 
   worldToActorLocal(actorId, wx, wy) {
@@ -1027,25 +1383,25 @@ export class ClayStageEngine {
     return [lx, ly];
   }
 
-  clientToBehindPixel(clientX, clientY) {
+  clientToBehindPixel(clientX, clientY, cachedRect = null) {
     const pw = this.behindPlane?.canvas?.width || this.lastProject?.stage?.width || 960;
     const ph = this.behindPlane?.canvas?.height || this.lastProject?.stage?.height || 540;
     if (this.behindPlane?.mesh) {
       this.camera.updateMatrixWorld();
       this.behindPlane.mesh.updateMatrixWorld(true);
-      const { x, y } = this._clientToNdc(clientX, clientY);
-      this.raycaster.setFromCamera(new THREE.Vector2(x, y), this.camera);
-      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(this.behindPlane.mesh.quaternion).normalize();
-      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, this.behindPlane.mesh.position);
-      const hitPt = new THREE.Vector3();
-      if (this.raycaster.ray.intersectPlane(plane, hitPt)) {
-        this.behindPlane.mesh.worldToLocal(hitPt);
-        const u = Math.max(0, Math.min(1, hitPt.x + 0.5));
-        const v = Math.max(0, Math.min(1, 0.5 - hitPt.y));
+      const { x, y } = this._clientToNdc(clientX, clientY, cachedRect);
+      this._vec2.set(x, y);
+      this.raycaster.setFromCamera(this._vec2, this.camera);
+      this._vec3B.set(0, 0, 1).applyQuaternion(this.behindPlane.mesh.quaternion).normalize();
+      this._plane.setFromNormalAndCoplanarPoint(this._vec3B, this.behindPlane.mesh.position);
+      if (this.raycaster.ray.intersectPlane(this._plane, this._vec3A)) {
+        this.behindPlane.mesh.worldToLocal(this._vec3A);
+        const u = Math.max(0, Math.min(1, this._vec3A.x + 0.5));
+        const v = Math.max(0, Math.min(1, 0.5 - this._vec3A.y));
         return [u * pw, v * ph];
       }
     }
-    const rect = this.webglCanvas.getBoundingClientRect();
+    const rect = cachedRect || this.webglCanvas.getBoundingClientRect();
     const w = Math.max(1, rect.width);
     const h = Math.max(1, rect.height);
     const u = (clientX - rect.left) / w;
@@ -1053,18 +1409,18 @@ export class ClayStageEngine {
     return [u * pw, v * ph];
   }
 
-  worldToCanvasCss(x, y, z = 0) {
+  worldToCanvasCss(x, y, z = 0, cssW = 0, cssH = 0) {
     this.camera.updateMatrixWorld();
-    const v = new THREE.Vector3(x, y, z).project(this.camera);
-    const w = this.webglCanvas.clientWidth || this.cssWidth || 960;
-    const h = this.webglCanvas.clientHeight || this.cssHeight || 540;
+    const v = this._vec3A.set(x, y, z).project(this.camera);
+    const w = cssW || this.webglCanvas.clientWidth || this.cssWidth || 960;
+    const h = cssH || this.webglCanvas.clientHeight || this.cssHeight || 540;
     return [
       ((v.x + 1) / 2) * w,
       ((1 - v.y) / 2) * h
     ];
   }
 
-  projectActorBounds(actorId) {
+  projectActorBounds(actorId, cachedRect = null) {
     const entry = this.actorEntries.get(actorId);
     if (!entry) return null;
     if (!entry.wrapper.visible) {
@@ -1081,31 +1437,30 @@ export class ClayStageEngine {
     const d = entry.doodle;
     const pose = d.current();
     const s = pose.squash ?? 1;
-    const w = 1 / Math.sqrt(Math.max(0.2, s));
-    const left = (d.left ?? -0.5) * w;
-    const right = (d.right ?? 0.5) * w;
-    const h = (d.height ?? 1.2) * s;
+    const wScale = 1 / Math.sqrt(Math.max(0.2, s));
+    const left = (d.left ?? -0.5) * wScale;
+    const right = (d.right ?? 0.5) * wScale;
+    const height = (d.height ?? 1.2) * s;
 
-    // Sample local bounding box corners in wrapper space (feet at y = 0)
-    const corners = [
-      [left, 0, -0.3],
-      [right, 0, -0.3],
-      [left, 0, 0.3],
-      [right, 0, 0.3],
-      [left, h, -0.3],
-      [right, h, -0.3],
-      [left, h, 0.3],
-      [right, h, 0.3]
-    ];
+    const cssW = (cachedRect && cachedRect.width) || this.webglCanvas.clientWidth || this.cssWidth || 960;
+    const cssH = (cachedRect && cachedRect.height) || this.webglCanvas.clientHeight || this.cssHeight || 540;
+    const mWorld = entry.wrapper.matrixWorld;
+    const pt = this._vec3A;
+    const cam = this.camera;
 
-    const worldPt = new THREE.Vector3();
+    // Project 8 local bounding box corners in-place with zero per-corner allocations
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
     let y1 = -Infinity;
-    for (const [cx, cy, cz] of corners) {
-      worldPt.set(cx, cy, cz).applyMatrix4(entry.wrapper.matrixWorld);
-      const [sx, sy] = this.worldToCanvasCss(worldPt.x, worldPt.y, worldPt.z);
+    for (let i = 0; i < 8; i++) {
+      pt.set(
+        i & 1 ? right : left,
+        i & 2 ? height : 0,
+        i & 4 ? 0.3 : -0.3
+      ).applyMatrix4(mWorld).project(cam);
+      const sx = ((pt.x + 1) * 0.5) * cssW;
+      const sy = ((1 - pt.y) * 0.5) * cssH;
       if (sx < x0) x0 = sx;
       if (sx > x1) x1 = sx;
       if (sy < y0) y0 = sy;
@@ -1113,10 +1468,11 @@ export class ClayStageEngine {
     }
 
     if (!Number.isFinite(x0)) return null;
-    const footWorld = new THREE.Vector3(0, 0, 0).applyMatrix4(entry.wrapper.matrixWorld);
-    const topWorld = new THREE.Vector3(0, h, 0).applyMatrix4(entry.wrapper.matrixWorld);
-    const [footX, footY] = this.worldToCanvasCss(footWorld.x, footWorld.y, footWorld.z);
-    const [, topY] = this.worldToCanvasCss(topWorld.x, topWorld.y, topWorld.z);
+    pt.set(0, 0, 0).applyMatrix4(mWorld).project(cam);
+    const footX = ((pt.x + 1) * 0.5) * cssW;
+    const footY = ((1 - pt.y) * 0.5) * cssH;
+    pt.set(0, height, 0).applyMatrix4(mWorld).project(cam);
+    const topY = ((1 - pt.y) * 0.5) * cssH;
 
     return {
       x0,
@@ -1124,7 +1480,7 @@ export class ClayStageEngine {
       x1,
       y1,
       cx: footX,
-      cy: (y0 + y1) / 2,
+      cy: (y0 + y1) * 0.5,
       footY,
       topY: Math.min(y0, topY),
       hasLegs: Boolean(d.legs?.length),

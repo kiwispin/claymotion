@@ -344,15 +344,47 @@ export function applyCameraPose(camera, baseCamera, camPose = { zoom: 1, panX: 0
   const basePos = baseCamera.pos;
   const baseTarget = baseCamera.target;
   const baseFov = Number.isFinite(baseCamera.fov) ? baseCamera.fov : 30;
-
-  camera.position.set(basePos.x + panX, basePos.y + panY, basePos.z);
+  const nextX = basePos.x + panX;
+  const nextY = basePos.y + panY;
+  const nextZ = basePos.z;
   const tx = baseTarget.x + panX;
   const ty = baseTarget.y + panY;
   const tz = baseTarget.z;
-  camera.fov = Math.max(8, Math.min(75, baseFov / zoom));
+  const nextFov = Math.max(8, Math.min(75, baseFov / zoom));
+  const aspect = camera.aspect;
+
+  const last = camera.userData?.__lastCamPose;
+  if (
+    last &&
+    last.x === nextX &&
+    last.y === nextY &&
+    last.z === nextZ &&
+    last.tx === tx &&
+    last.ty === ty &&
+    last.tz === tz &&
+    last.fov === nextFov &&
+    last.aspect === aspect &&
+    camera.position.x === nextX &&
+    camera.position.y === nextY &&
+    camera.position.z === nextZ &&
+    camera.fov === nextFov
+  ) {
+    return;
+  }
+
+  camera.position.set(nextX, nextY, nextZ);
+  camera.fov = nextFov;
   camera.lookAt(tx, ty, tz);
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
+
+  if (last) {
+    last.x = nextX; last.y = nextY; last.z = nextZ;
+    last.tx = tx; last.ty = ty; last.tz = tz;
+    last.fov = nextFov; last.aspect = aspect;
+  } else if (camera.userData) {
+    camera.userData.__lastCamPose = { x: nextX, y: nextY, z: nextZ, tx, ty, tz, fov: nextFov, aspect };
+  }
 }
 
 function drawSmoothStroke(ctx, stroke) {
@@ -426,36 +458,71 @@ export function createBehindPlane({ width = 960, height = 540, camera, THREE }) 
   mesh.renderOrder = -1;
 
   const BEHIND_OVERSCAN = 1.45;
+  const scratchDir = new THREE.Vector3();
+  let lastKey = null;
+  let lastBg = null;
+  let lastStrokesRef = null;
+  let lastStrokesLen = -1;
+  let lastStrokeRef = null;
+  let lastStrokePtsLen = -1;
+  let lastW = 0;
+  let lastH = 0;
+  let dirty = true;
 
   function fitToCamera(cam) {
     if (!cam) return;
     cam.updateMatrixWorld();
-    const dir = new THREE.Vector3();
-    cam.getWorldDirection(dir);
-    const dist = Math.abs(dir.z) > 1e-4 ? (zPlane - cam.position.z) / dir.z : 10;
+    cam.getWorldDirection(scratchDir);
+    const dist = Math.abs(scratchDir.z) > 1e-4 ? (zPlane - cam.position.z) / scratchDir.z : 10;
     const clampedDist = Math.max(0.5, Math.abs(dist));
     const vFov = THREE.MathUtils.degToRad(cam.fov);
     const planeH = 2 * clampedDist * Math.tan(vFov / 2);
     const planeW = planeH * cam.aspect;
-    const cx = cam.position.x + dir.x * dist;
-    const cy = cam.position.y + dir.y * dist;
+    const cx = cam.position.x + scratchDir.x * dist;
+    const cy = cam.position.y + scratchDir.y * dist;
     mesh.position.set(cx, cy, zPlane);
     mesh.quaternion.copy(cam.quaternion);
     mesh.scale.set(planeW * BEHIND_OVERSCAN, planeH * BEHIND_OVERSCAN, 1);
   }
 
-  function redraw(frame, bgImage, stageW, stageH) {
+  function redraw(frame, bgImage, stageW, stageH, { force = false } = {}) {
     const strokes = frame?.behindStrokes || [];
     const hasBg = Boolean(bgImage && (bgImage.complete ? bgImage.naturalWidth > 0 : bgImage.width > 0));
     const hasStrokes = strokes.length > 0;
 
     if (!hasBg && !hasStrokes) {
       mesh.visible = false;
+      lastBg = null;
+      lastStrokesRef = null;
+      lastStrokesLen = 0;
+      lastStrokeRef = null;
+      lastStrokePtsLen = 0;
+      lastKey = 'empty';
+      dirty = false;
       return;
     }
 
     const w = Math.max(1, Math.round(stageW || canvas.width));
     const h = Math.max(1, Math.round(stageH || canvas.height));
+    const tailStroke = hasStrokes ? strokes[strokes.length - 1] : null;
+    const tailPtsLen = tailStroke?.points?.length ?? 0;
+
+    if (
+      !force &&
+      !dirty &&
+      lastKey !== 'empty' &&
+      lastBg === (hasBg ? bgImage : null) &&
+      lastStrokesRef === strokes &&
+      lastStrokesLen === strokes.length &&
+      lastStrokeRef === tailStroke &&
+      lastStrokePtsLen === tailPtsLen &&
+      lastW === w &&
+      lastH === h
+    ) {
+      mesh.visible = true;
+      return;
+    }
+
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -486,6 +553,19 @@ export function createBehindPlane({ width = 960, height = 540, camera, THREE }) 
 
     texture.needsUpdate = true;
     mesh.visible = true;
+    lastBg = hasBg ? bgImage : null;
+    lastStrokesRef = strokes;
+    lastStrokesLen = strokes.length;
+    lastStrokeRef = tailStroke;
+    lastStrokePtsLen = tailPtsLen;
+    lastW = w;
+    lastH = h;
+    lastKey = 'drawn';
+    dirty = false;
+  }
+
+  function markDirty() {
+    dirty = true;
   }
 
   function dispose() {
@@ -504,6 +584,7 @@ export function createBehindPlane({ width = 960, height = 540, camera, THREE }) 
     texture,
     fitToCamera,
     redraw,
+    markDirty,
     dispose
   };
 }
